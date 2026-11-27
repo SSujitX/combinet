@@ -148,14 +148,14 @@ impl Engine {
         });
     }
 
-    /// Start a download speed test over every online connection at once.
-    /// Replaces any test that is still running.
-    pub fn start_speed_test(&self, server: SpeedServer, size: TestSize) {
+    /// Start a download speed test over the given connections at once (all
+    /// connected ones when `links` is `None`). Replaces a running test.
+    pub fn start_speed_test(&self, server: SpeedServer, size: TestSize, links: Option<&[String]>) {
         let mut slot = self.speed_test.lock().unwrap();
         if let Some(old) = slot.take() {
             old.cancel();
         }
-        *slot = Some(speedtest::start(&self.runtime, server, size, self.pool.test_routes()));
+        *slot = Some(speedtest::start(&self.runtime, server, size, self.pool.test_routes(links)));
     }
 
     pub fn stop_speed_test(&self) {

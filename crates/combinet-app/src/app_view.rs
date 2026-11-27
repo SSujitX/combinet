@@ -210,7 +210,10 @@ impl AppView {
 
         let detail = match (link.connected, link.ipv4) {
             (true, Some(ip)) => {
-                let mut d = format!("{} · {ip}", link.kind.label());
+                let mut d = match link.signal {
+                    Some(signal) => format!("{} · signal {signal}% · {ip}", link.kind.label()),
+                    None => format!("{} · {ip}", link.kind.label()),
+                };
                 if !link.description.is_empty() && link.description != link.name {
                     d.push_str(" · ");
                     d.push_str(&link.description);
@@ -269,7 +272,7 @@ impl AppView {
                                 div()
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
-                                    .child(link.name.clone()),
+                                    .child(link.ssid.clone().unwrap_or_else(|| link.name.clone())),
                             )
                             .child(status),
                     )

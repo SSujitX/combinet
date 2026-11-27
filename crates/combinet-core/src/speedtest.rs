@@ -268,7 +268,7 @@ pub(crate) fn start(
     });
 
     if routes.is_empty() {
-        *run.error.lock().unwrap() = Some("No connection is online.".into());
+        *run.error.lock().unwrap() = Some("None of the selected connections is connected.".into());
         *run.finished.lock().unwrap() = Some(Instant::now());
         return run;
     }

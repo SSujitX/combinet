@@ -41,6 +41,8 @@ pub struct DiscoveredLink {
     pub gateway: Option<Ipv4Addr>,
     /// Up, with an IPv4 address and a gateway: it can carry traffic.
     pub connected: bool,
+    /// Wi-Fi network name and signal, for connected Wi-Fi adapters.
+    pub wifi: Option<crate::wlan::WifiInfo>,
 }
 
 impl DiscoveredLink {
@@ -80,6 +82,7 @@ const VIRTUAL_MARKERS: &[&str] = &[
 const PHONE_MARKERS: &[&str] = &["remote ndis", "rndis", "apple mobile device", "iphone", "android"];
 
 pub fn discover() -> Vec<DiscoveredLink> {
+    let wifi = crate::wlan::connected();
     let mut links: Vec<DiscoveredLink> = netdev::get_interfaces()
         .into_iter()
         .filter_map(|iface| {
@@ -146,6 +149,7 @@ pub fn discover() -> Vec<DiscoveredLink> {
                 ipv4,
                 gateway,
                 connected,
+                wifi: wifi.get(&iface.name.to_uppercase()).cloned(),
             })
         })
         .collect();

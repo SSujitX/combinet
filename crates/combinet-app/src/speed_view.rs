@@ -1,18 +1,20 @@
 //! Speed test panel, shown in a dialog: pick a server and a file size, then
 //! every online connection downloads from it at once.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 use combinet_core::{
-    Engine, LinkKind, LinkTestStatus, SERVERS, SpeedTestSnapshot, TestSize, format_bytes,
+    Engine, LinkKind, LinkSnapshot, LinkTestStatus, SERVERS, SpeedTestSnapshot, TestSize, format_bytes,
     format_mbps,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath,
+    ActiveTheme, Disableable as _, Icon, IndexPath,
     alert::Alert,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     h_flex,
     progress::Progress,
     select::{Select, SelectEvent, SelectState},
@@ -27,6 +29,34 @@ const DEFAULT_SIZE: usize = 2;
 
 type Choices = Vec<SharedString>;
 
+/// A connected link the user can include in a test.
+#[derive(Clone, PartialEq)]
+struct TestLink {
+    id: String,
+    label: String,
+    kind: LinkKind,
+}
+
+fn testable_links(links: &[LinkSnapshot]) -> Vec<TestLink> {
+    links
+        .iter()
+        .filter(|l| l.connected)
+        .map(|l| TestLink {
+            id: l.id.clone(),
+            label: l.ssid.clone().unwrap_or_else(|| l.name.clone()),
+            kind: l.kind,
+        })
+        .collect()
+}
+
+pub fn kind_icon(kind: LinkKind) -> IconName {
+    match kind {
+        LinkKind::WiFi => IconName::Wifi,
+        LinkKind::Cellular | LinkKind::PhoneUsb => IconName::Smartphone,
+        LinkKind::Ethernet | LinkKind::Other => IconName::Network,
+    }
+}
+
 pub struct SpeedTestPanel {
     engine: Arc<Engine>,
     server_select: Entity<SelectState<Choices>>,
@@ -34,6 +64,10 @@ pub struct SpeedTestPanel {
     server: usize,
     size: TestSize,
     result: Option<SpeedTestSnapshot>,
+    /// Connected links, refreshed while the panel is alive.
+    links: Vec<TestLink>,
+    /// Links the user unticked. New links start ticked.
+    excluded: HashSet<String>,
     _refresh: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -72,6 +106,11 @@ impl SpeedTestPanel {
             loop {
                 cx.background_executor().timer(REFRESH).await;
                 let alive = this.update(cx, |panel, cx| {
+                    let links = testable_links(&panel.engine.snapshot().links);
+                    if links != panel.links {
+                        panel.links = links;
+                        cx.notify();
+                    }
                     let latest = panel.engine.speed_test();
                     let changed = match (&latest, &panel.result) {
                         (Some(new), Some(old)) => new.running || old.running,
@@ -90,6 +129,8 @@ impl SpeedTestPanel {
         });
 
         Self {
+            links: testable_links(&engine.snapshot().links),
+            excluded: HashSet::new(),
             result: engine.speed_test(),
             engine,
             server_select,
@@ -105,8 +146,30 @@ impl SpeedTestPanel {
         self.result.as_ref().is_some_and(|r| r.running)
     }
 
+    fn selected(&self) -> Vec<String> {
+        self.links
+            .iter()
+            .filter(|l| !self.excluded.contains(&l.id))
+            .map(|l| l.id.clone())
+            .collect()
+    }
+
+    fn set_included(&mut self, id: &str, included: bool, cx: &mut Context<Self>) {
+        if included {
+            self.excluded.remove(id);
+        } else {
+            self.excluded.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
-        self.engine.start_speed_test(SERVERS[self.server], self.size);
+        let selected = self.selected();
+        if selected.is_empty() {
+            return;
+        }
+        self.engine
+            .start_speed_test(SERVERS[self.server], self.size, Some(&selected));
         self.result = self.engine.speed_test();
         cx.notify();
     }
@@ -141,11 +204,7 @@ impl SpeedTestPanel {
             .iter()
             .enumerate()
             .map(|(i, link)| {
-                let icon = match link.kind {
-                    LinkKind::WiFi => IconName::Wifi,
-                    LinkKind::Cellular | LinkKind::PhoneUsb => IconName::Smartphone,
-                    LinkKind::Ethernet | LinkKind::Other => IconName::Network,
-                };
+                let icon = kind_icon(link.kind);
                 let (value, failed) = match &link.status {
                     LinkTestStatus::Connecting => ("Connecting…".to_string(), false),
                     LinkTestStatus::Failed(e) => (format!("Failed: {e}"), true),
@@ -228,6 +287,7 @@ impl Render for SpeedTestPanel {
         } else {
             Button::new("speed-start")
                 .primary()
+                .disabled(self.selected().is_empty())
                 .icon(IconName::Gauge)
                 .label(if self.result.is_some() { "Test again" } else { "Start test" })
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
@@ -256,13 +316,33 @@ impl Render for SpeedTestPanel {
                     )
                     .child(action),
             )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .flex_wrap()
+                    .items_center()
+                    .child(div().text_sm().text_color(muted).child("Test over"))
+                    .when(self.links.is_empty(), |row| {
+                        row.child(div().text_sm().child("No connection is connected"))
+                    })
+                    .children(self.links.iter().map(|link| {
+                        let id = link.id.clone();
+                        Checkbox::new(SharedString::from(format!("test-{}", link.id)))
+                            .label(link.label.clone())
+                            .checked(!self.excluded.contains(&link.id))
+                            .disabled(running)
+                            .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                                this.set_included(&id, *on, cx);
+                            }))
+                    })),
+            )
             .map(|col| match &self.result {
                 Some(result) => col.child(self.render_result(result, cx)),
                 None => col.child(
                     div()
                         .text_sm()
                         .text_color(muted)
-                        .child("Pick a server near you. Every online connection downloads from it at the same time, so you see each one's speed and the combined total."),
+                        .child("Pick a server near you and the connections to test. Ticked connections download at the same time, so you see each one's speed and the combined total. Tick one to test it alone."),
                 ),
             })
             .child(

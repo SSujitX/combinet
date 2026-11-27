@@ -25,6 +25,10 @@ pub struct LinkSnapshot {
     pub gateway: Option<Ipv4Addr>,
     /// Up, with an address and gateway.
     pub connected: bool,
+    /// Wi-Fi network name, when connected to one.
+    pub ssid: Option<String>,
+    /// Wi-Fi signal quality, 0..=100.
+    pub signal: Option<u8>,
     /// Still attached to the PC (false once unplugged).
     pub present: bool,
     pub health: LinkHealth,

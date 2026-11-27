@@ -14,6 +14,7 @@ pub mod settings;
 pub mod snapshot;
 pub mod speedtest;
 pub mod sysproxy;
+pub mod wlan;
 
 pub use engine::Engine;
 pub use links::LinkKind;

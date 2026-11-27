@@ -255,6 +255,8 @@ impl Pool {
                     ipv4: m.info.ipv4,
                     gateway: m.info.gateway,
                     connected: m.present && m.info.connected,
+                    ssid: m.info.wifi.as_ref().map(|w| w.ssid.clone()),
+                    signal: m.info.wifi.as_ref().map(|w| w.signal),
                     present: m.present,
                     health: m.health,
                     latency_ms: m.latency_ms,
@@ -269,26 +271,25 @@ impl Pool {
             .collect()
     }
 
-    /// Links a speed test should run over: switched on and connected,
-    /// preferring ones that passed their internet check.
-    pub fn test_routes(&self) -> Vec<crate::speedtest::Route> {
-        let links = self.links.read().unwrap();
-        let routes = |online_only: bool| -> Vec<crate::speedtest::Route> {
-            links
-                .iter()
-                .filter(|l| self.is_enabled(&l.id))
-                .filter_map(|l| {
-                    let (index, ip) = l.target()?;
-                    let m = l.meta.lock().unwrap();
-                    if online_only && m.health != LinkHealth::Online {
-                        return None;
-                    }
-                    Some((l.id.clone(), m.info.name.clone(), m.info.kind, index, ip))
-                })
-                .collect()
-        };
-        let online = routes(true);
-        if online.is_empty() { routes(false) } else { online }
+    /// Connected links a speed test can run over, limited to `only` when
+    /// given. The usage switch does not matter: a test may check a link the
+    /// user has switched off.
+    pub fn test_routes(&self, only: Option<&[String]>) -> Vec<crate::speedtest::Route> {
+        self.links
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|l| only.is_none_or(|ids| ids.iter().any(|id| *id == l.id)))
+            .filter_map(|l| {
+                let (index, ip) = l.target()?;
+                let m = l.meta.lock().unwrap();
+                let name = match &m.info.wifi {
+                    Some(w) => w.ssid.clone(),
+                    None => m.info.name.clone(),
+                };
+                Some((l.id.clone(), name, m.info.kind, index, ip))
+            })
+            .collect()
     }
 
     /// Links to try for a new connection, best first.

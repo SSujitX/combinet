@@ -50,7 +50,7 @@ fn main() -> anyhow::Result<()> {
         let server = *SERVERS.get(index).ok_or_else(|| anyhow::anyhow!("no server {index}"))?;
         // Give the first health check time to finish.
         std::thread::sleep(Duration::from_secs(4));
-        engine.start_speed_test(server, size);
+        engine.start_speed_test(server, size, None);
         loop {
             std::thread::sleep(Duration::from_secs(1));
             let Some(t) = engine.speed_test() else { continue };
@@ -105,9 +105,13 @@ fn main() -> anyhow::Result<()> {
                 LinkHealth::Offline => "no internet".to_string(),
                 LinkHealth::NotConnected => "not connected".to_string(),
             };
+            let name = match (&l.ssid, l.signal) {
+                (Some(ssid), Some(sig)) => format!("{} ({ssid}, {sig}%)", l.name),
+                _ => l.name.clone(),
+            };
             println!(
                 "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {}",
-                l.name,
+                name,
                 l.kind.label(),
                 l.ipv4.map(|ip| ip.to_string()).unwrap_or_else(|| "-".into()),
                 health,

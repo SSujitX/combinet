@@ -52,6 +52,13 @@ pub fn sync(settings: &Settings) -> Result<SyncResult> {
     Ok(SyncResult::Done)
 }
 
+/// Remove everything Combinet registered with Windows (used by the uninstaller).
+pub fn remove_all() {
+    let _ = set_run_key(None);
+    delete_task(LOGON_TASK);
+    delete_task(ADMIN_TASK);
+}
+
 /// Start the elevated copy through the scheduled task (no UAC prompt).
 /// Returns false if the task does not exist.
 pub fn run_admin_task() -> bool {

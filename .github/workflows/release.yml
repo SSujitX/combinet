@@ -152,17 +152,14 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p combinet-app -p combinet-cli
 
-      - name: Package
+      - name: Package (installer + portable, signed when a certificate is set)
         shell: pwsh
         env:
-          VER: ${{ needs.prepare.outputs.version }}
-        run: |
-          New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item target/release/Combinet.exe "out/Combinet-v$env:VER-windows-x64.exe"
-          Copy-Item target/release/combinet-cli.exe "out/combinet-cli-v$env:VER-windows-x64.exe"
-          Get-ChildItem out
+          SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+          SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
+        run: ./scripts/package-windows.ps1 -Version "${{ needs.prepare.outputs.version }}" -OutDir out
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: out/*
@@ -231,7 +228,8 @@ jobs:
           prerelease: ${{ github.event.inputs.prerelease == 'true' }}
           fail_on_unmatched_files: true
           files: |
-            dist/Combinet-v${{ needs.prepare.outputs.version }}-windows-x64.exe
+            dist/Combinet-v${{ needs.prepare.outputs.version }}-setup-x64.exe
+            dist/Combinet-v${{ needs.prepare.outputs.version }}-portable-x64.exe
             dist/combinet-cli-v${{ needs.prepare.outputs.version }}-windows-x64.exe
             dist/combinet-relay-v${{ needs.prepare.outputs.version }}-linux-x86_64
             dist/install-relay.sh

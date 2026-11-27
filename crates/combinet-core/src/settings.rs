@@ -57,6 +57,8 @@ pub struct Settings {
     pub run_as_admin: bool,
     /// Turn on combined internet as soon as Combinet starts.
     pub auto_turn_on: bool,
+    /// Closing the window keeps Combinet running in the system tray.
+    pub close_to_tray: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +75,7 @@ impl Default for Settings {
             start_minimized: true,
             run_as_admin: false,
             auto_turn_on: false,
+            close_to_tray: true,
         }
     }
 }

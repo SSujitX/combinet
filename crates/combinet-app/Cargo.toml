@@ -14,6 +14,8 @@ combinet-core.workspace = true
 anyhow.workspace = true
 log.workspace = true
 gpui-kit = "0.11"
+tray-icon = { version = "0.27", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [build-dependencies]
 winresource = "0.1.34"

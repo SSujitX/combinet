@@ -101,7 +101,12 @@ impl AppView {
     }
 
     fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
-        match elevate::relaunch_elevated() {
+        let started = if combinet_core::startup::run_admin_task() {
+            Ok(())
+        } else {
+            elevate::relaunch_elevated()
+        };
+        match started {
             Ok(()) => {
                 let _ = self.engine.turn_off();
                 cx.quit();

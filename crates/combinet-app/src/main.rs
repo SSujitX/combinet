@@ -4,6 +4,7 @@
 mod app_view;
 mod settings_view;
 mod speed_view;
+mod tray;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,9 +39,11 @@ impl AssetSource for AppAssets {
 }
 
 fn main() {
-    // If anything panics, never leave Windows pointing at a dead proxy.
+    combinet_core::logging::init();
+    // If anything panics, log it and never leave Windows pointing at a dead proxy.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        log::error!("panic: {info}");
         let _ = sysproxy::disable();
         default_hook(info);
     }));
@@ -48,28 +51,48 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let from_startup = args.iter().any(|a| a == startup::STARTUP_ARG);
     let relaunched = args.iter().any(|a| a == startup::RELAUNCH_ARG);
+    if args.iter().any(|a| a == "--uninstall") {
+        // Called by the uninstaller: undo everything Combinet changed.
+        startup::remove_all();
+        let _ = sysproxy::restore_if_left_on();
+        std::process::exit(0);
+    }
     let settings = Settings::load();
+    log::info!(
+        "starting {} elevated={} args={:?}",
+        env!("CARGO_PKG_VERSION"),
+        elevate::is_elevated(),
+        &args[1..]
+    );
 
     // "Always run as administrator": hand over to the elevated copy, through
     // the scheduled task (no prompt) or, before that exists, through UAC.
     if settings.run_as_admin && !elevate::is_elevated() && !relaunched {
-        if startup::run_admin_task() || elevate::relaunch_elevated().is_ok() {
-            return;
+        if startup::run_admin_task() {
+            log::info!("handed over to the admin task");
+            std::process::exit(0);
         }
+        if elevate::relaunch_elevated().is_ok() {
+            log::info!("restarting as administrator through UAC");
+            std::process::exit(0);
+        }
+        log::warn!("could not start as administrator; continuing without");
     }
 
     // One Combinet at a time. A copy restarted as administrator waits for
     // the old one to close.
     let wait = if relaunched { Duration::from_secs(15) } else { Duration::ZERO };
     let Some(_instance) = instance::acquire(wait) else {
+        log::info!("already running; showing the open window");
         instance::show_existing();
-        return;
+        std::process::exit(0);
     };
 
     if elevate::is_elevated() {
         // Keep the scheduled tasks pointing at this exe, wherever it lives now.
-        if let Err(e) = startup::sync(&settings) {
-            eprintln!("could not update startup settings: {e:#}");
+        match startup::sync(&settings) {
+            Ok(r) => log::info!("startup entries: {r:?}"),
+            Err(e) => log::error!("could not update startup settings: {e:#}"),
         }
     }
 
@@ -78,14 +101,14 @@ fn main() {
     let engine: Arc<Engine> = match Engine::start(settings) {
         Ok(engine) => engine,
         Err(e) => {
-            eprintln!("Combinet could not start: {e:#}");
+            log::error!("Combinet could not start: {e:#}");
             std::process::exit(1);
         }
     };
 
     if auto_turn_on {
         if let Err(e) = engine.turn_on() {
-            eprintln!("could not turn on at start: {e:#}");
+            log::error!("could not turn on at start: {e:#}");
         }
     }
 
@@ -94,6 +117,7 @@ fn main() {
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            log::info!("opening window (hidden={start_minimized})");
 
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -102,6 +126,8 @@ fn main() {
                     cx,
                 ))),
                 window_min_size: Some(size(px(400.), px(480.))),
+                show: !start_minimized,
+                focus: !start_minimized,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Combinet".into()),
                     ..Default::default()
@@ -110,10 +136,17 @@ fn main() {
             };
 
             let view_engine = engine.clone();
+            let close_engine = engine.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
-                if start_minimized {
-                    window.minimize_window();
-                }
+                // The close button hides to the tray unless that is turned off.
+                window.on_window_should_close(cx, move |_, _| {
+                    if close_engine.settings().close_to_tray {
+                        instance::hide_window();
+                        false
+                    } else {
+                        true
+                    }
+                });
                 cx.new(|cx| AppView::new(view_engine, window, cx))
             })
             .expect("failed to open the Combinet window");
@@ -130,7 +163,61 @@ fn main() {
             if !start_minimized {
                 cx.activate(true);
             }
+
+            // Tray icon: click to open; menu to switch on/off or quit.
+            let tray_engine = engine.clone();
+            cx.spawn(async move |cx: &mut AsyncApp| {
+                let Some(mut tray) = tray::Tray::new() else { return };
+                let mut tick = 0u32;
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(150)).await;
+                    for action in tray.poll() {
+                        match action {
+                            tray::TrayAction::Open => instance::show_existing(),
+                            tray::TrayAction::Toggle => {
+                                let result = if tray_engine.is_running() {
+                                    tray_engine.turn_off()
+                                } else {
+                                    tray_engine.turn_on()
+                                };
+                                if let Err(e) = result {
+                                    log::error!("tray toggle: {e:#}");
+                                    instance::show_existing();
+                                }
+                            }
+                            tray::TrayAction::Quit => {
+                                let _ = tray_engine.turn_off();
+                                let _ = cx.update(|cx| cx.quit());
+                                return;
+                            }
+                        }
+                    }
+                    tick += 1;
+                    if tick % 7 == 0 {
+                        let snap = tray_engine.snapshot();
+                        let tooltip = if snap.running {
+                            format!(
+                                "Combinet: on ({}), {} of {} links",
+                                snap.mode.label(),
+                                snap.links_in_use(),
+                                snap.links_connected()
+                            )
+                        } else {
+                            "Combinet: off".to_string()
+                        };
+                        tray.update(snap.running, tooltip);
+                    }
+                }
+            })
+            .detach();
         });
 
+    log::info!("event loop ended; shutting down");
     let _ = exit_engine.turn_off();
+    drop(exit_engine);
+    log::info!("exiting");
+    log::logger().flush();
+    // Exit right away: tearing down the GPU and window libraries on the way
+    // out can hang, which would hold the single-instance lock forever.
+    std::process::exit(0);
 }

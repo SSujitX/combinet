@@ -44,7 +44,12 @@ impl SettingsPanel {
     }
 
     fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
-        match elevate::relaunch_elevated() {
+        let started = if combinet_core::startup::run_admin_task() {
+            Ok(())
+        } else {
+            elevate::relaunch_elevated()
+        };
+        match started {
             Ok(()) => {
                 let _ = self.engine.turn_off();
                 cx.quit();
@@ -110,13 +115,25 @@ impl Render for SettingsPanel {
             .child(row(
                 "start-minimized",
                 "Start minimized",
-                "When it starts with Windows, Combinet waits in the taskbar instead of opening on screen.".into(),
+                "When it starts with Windows, Combinet waits in the system tray instead of opening on screen.".into(),
                 s.start_minimized,
                 !s.start_with_windows,
                 muted,
                 cx.listener(|this, on: &bool, _, cx| {
                     let on = *on;
                     this.change(|s| s.start_minimized = on, cx)
+                }),
+            ))
+            .child(row(
+                "close-to-tray",
+                "Close to the system tray",
+                "Closing the window keeps Combinet running next to the clock. Quit from the tray menu.".into(),
+                s.close_to_tray,
+                false,
+                muted,
+                cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change(|s| s.close_to_tray = on, cx)
                 }),
             ))
             .child(row(

@@ -72,10 +72,11 @@ Measured in the Docker test (`tests/bonding`), each link capped at 5 Mbit/s,
 
 ## Install
 
-1. Download **`Combinet-vX.Y.Z-windows-x64.exe`** from the
-   [latest release](https://github.com/SSujitX/combinet/releases/latest). It's a
-   single file, with the Wintun driver built in.
-2. Run it, connect your internet sources (Wi-Fi, Ethernet, USB tethering), pick
+1. Download **`Combinet-vX.Y.Z-setup-x64.exe`** from the
+   [latest release](https://github.com/SSujitX/combinet/releases/latest) and run
+   it. It installs to Program Files with a Start menu entry and an uninstaller.
+   Prefer no install? **`Combinet-vX.Y.Z-portable-x64.exe`** is a single file.
+2. Open Combinet, connect your internet sources (Wi-Fi, Ethernet, USB tethering), pick
    a mode and switch it on.
 3. For **Every app** or **Bonded**, click **Restart as administrator** when the app asks.
 
@@ -112,12 +113,31 @@ Open UDP port 51877 in your provider's firewall too.
 - **Speed test** against OVHcloud (Mumbai, Singapore, Sydney, France, Canada,
   USA) and Vultr (Mumbai, Delhi, Bangalore, Singapore, Tokyo, Frankfurt,
   London, Los Angeles). Test one link, several or all together.
+- **System tray:** closing the window keeps Combinet running next to the
+  clock; click the icon to open it, or use its menu to switch on/off or quit.
 - **Settings:** start with Windows, start minimized, always run as administrator
   (through a scheduled task, so no UAC prompt at sign-in), and turn on automatically.
   Only one copy runs; opening it again brings the window back.
 - **Safe system changes:** the proxy settings and the virtual adapter are
   undone when you switch off or close the app, and after a crash.
 - Single portable `.exe` built with [GPUI Kit](https://gpui-kit.com).
+
+## Windows Defender and SmartScreen
+
+Combinet does things security tools watch closely: it adds a network adapter,
+changes proxy settings and creates a sign-in task. Releases are built to look
+trustworthy to Windows:
+
+- The installer puts Combinet in Program Files and ships `wintun.dll` (signed
+  by WireGuard LLC) as its own file instead of unpacking it at run time.
+- Every exe carries version information and the Combinet icon.
+- **Code signing:** add a code-signing certificate as the repository secrets
+  `SIGN_PFX_BASE64` (base64 of the `.pfx`) and `SIGN_PFX_PASSWORD`, and the
+  release workflow signs the app, the CLI and the installer with a timestamp.
+  Unsigned builds show SmartScreen's "Windows protected your PC" until enough
+  people have downloaded them. Choose **More info → Run anyway**.
+- If Defender flags a release, report it as a false positive at
+  <https://www.microsoft.com/wdsi/filesubmission> (choose "Software developer").
 
 ## Limits
 

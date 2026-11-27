@@ -43,12 +43,9 @@ jobs:
       - name: Build
         run: cargo build --release --locked -p combinet-app -p combinet-cli
 
-      - name: Package
+      - name: Package (installer + portable)
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/Combinet.exe, target/release/combinet-cli.exe dist/
-          Get-ChildItem dist
+        run: ./scripts/package-windows.ps1 -Version "$(python scripts/version.py show)-dev" -OutDir dist
 
       - uses: actions/upload-artifact@v7
         with:

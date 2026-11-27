@@ -1,0 +1,16 @@
+[package]
+name = "combinet-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Combinet relay server: rejoins bonded traffic and sends it to the internet."
+
+[[bin]]
+name = "combinet-relay"
+path = "src/main.rs"
+
+[dependencies]
+combinet-tunnel = { path = "../combinet-tunnel" }
+log.workspace = true
+tokio.workspace = true
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }

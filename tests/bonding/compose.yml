@@ -1,0 +1,47 @@
+# End-to-end bonding test: a client with two 5 Mbit/s links and no internet
+# of its own reaches the internet only through the relay.
+#
+#   docker compose -f tests/bonding/compose.yml up -d --build
+#   docker compose -f tests/bonding/compose.yml exec client /test/run.sh
+#   docker compose -f tests/bonding/compose.yml down
+name: combinet-bonding
+
+x-common: &common
+  image: combinet-relay-test
+  cap_add: [NET_ADMIN]
+  devices: ["/dev/net/tun"]
+  environment:
+    COMBINET_KEY: 9f1c2b7e4a5d6c8b0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f
+    RATE: 5mbit
+  volumes: ["./:/test:ro"]
+
+services:
+  relay:
+    <<: *common
+    build:
+      context: ../..
+      dockerfile: deploy/relay/Dockerfile
+    entrypoint: ["/bin/sh", "/test/relay.sh"]
+    sysctls:
+      net.ipv4.ip_forward: 1
+    networks:
+      wan: {}
+      link_a: { ipv4_address: 172.30.1.10 }
+      link_b: { ipv4_address: 172.30.2.10 }
+
+  client:
+    <<: *common
+    depends_on: [relay]
+    entrypoint: ["sleep", "infinity"]
+    networks:
+      link_a: { ipv4_address: 172.30.1.20 }
+      link_b: { ipv4_address: 172.30.2.20 }
+
+networks:
+  wan: {}
+  link_a:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.1.0/24 }] }
+  link_b:
+    internal: true
+    ipam: { config: [{ subnet: 172.30.2.0/24 }] }

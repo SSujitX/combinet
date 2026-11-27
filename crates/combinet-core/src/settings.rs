@@ -49,6 +49,14 @@ pub struct Settings {
     pub relay_server: String,
     /// Relay key, 64 hex characters.
     pub relay_key: String,
+    /// Start Combinet when the user signs in to Windows.
+    pub start_with_windows: bool,
+    /// When started with Windows, start minimized.
+    pub start_minimized: bool,
+    /// Always run elevated (via a scheduled task, so without a UAC prompt).
+    pub run_as_admin: bool,
+    /// Turn on combined internet as soon as Combinet starts.
+    pub auto_turn_on: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +69,10 @@ impl Default for Settings {
             mode: Mode::default(),
             relay_server: String::new(),
             relay_key: String::new(),
+            start_with_windows: false,
+            start_minimized: true,
+            run_as_admin: false,
+            auto_turn_on: false,
         }
     }
 }

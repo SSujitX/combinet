@@ -20,6 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::settings_view::SettingsPanel;
 use crate::speed_view::SpeedTestPanel;
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -30,6 +31,7 @@ pub struct AppView {
     engine: Arc<Engine>,
     snapshot: Snapshot,
     speed_panel: Entity<SpeedTestPanel>,
+    settings_panel: Entity<SettingsPanel>,
     relay_server: Entity<InputState>,
     relay_key: Entity<InputState>,
     _refresh: Task<()>,
@@ -39,6 +41,7 @@ impl AppView {
     pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let snapshot = engine.snapshot();
         let speed_panel = cx.new(|cx| SpeedTestPanel::new(engine.clone(), window, cx));
+        let settings_panel = cx.new(|cx| SettingsPanel::new(engine.clone(), window, cx));
         let (server, key) = engine.relay_settings();
         let relay_server = cx.new(|cx| {
             InputState::new(window, cx)
@@ -66,6 +69,7 @@ impl AppView {
             engine,
             snapshot,
             speed_panel,
+            settings_panel,
             relay_server,
             relay_key,
             _refresh,
@@ -522,15 +526,36 @@ impl Render for AppView {
             .p_5()
             .gap_4()
             .child(
-                v_flex()
-                    .gap_0p5()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Combinet"))
+                h_flex()
+                    .gap_3()
+                    .items_start()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Use all your internet connections together. If one drops, the others keep you online."),
-                    ),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Combinet"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Use all your internet connections together. If one drops, the others keep you online."),
+                            ),
+                    )
+                    .child({
+                        let panel = self.settings_panel.clone();
+                        Button::new("settings")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Settings)
+                            .label("Settings")
+                            .on_click(move |_, window, cx| {
+                                let panel = panel.clone();
+                                window.open_dialog(cx, move |dialog, _, _| {
+                                    dialog.title("Settings").w(px(520.)).child(panel.clone())
+                                });
+                            })
+                    }),
             )
             .child(self.render_power(cx))
             .when_some(error, |root, message| {

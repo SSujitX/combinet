@@ -8,6 +8,8 @@
 mod bind;
 mod capture;
 pub mod elevate;
+pub mod instance;
+pub mod startup;
 mod engine;
 pub mod links;
 mod pool;

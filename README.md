@@ -112,6 +112,9 @@ Open UDP port 51877 in your provider's firewall too.
 - **Speed test** against OVHcloud (Mumbai, Singapore, Sydney, France, Canada,
   USA) and Vultr (Mumbai, Delhi, Bangalore, Singapore, Tokyo, Frankfurt,
   London, Los Angeles). Test one link, several or all together.
+- **Settings:** start with Windows, start minimized, always run as administrator
+  (through a scheduled task, so no UAC prompt at sign-in), and turn on automatically.
+  Only one copy runs; opening it again brings the window back.
 - **Safe system changes:** the proxy settings and the virtual adapter are
   undone when you switch off or close the app, and after a crash.
 - Single portable `.exe` built with [GPUI Kit](https://gpui-kit.com).

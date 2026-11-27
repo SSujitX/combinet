@@ -251,6 +251,21 @@ impl Engine {
         if was_on { self.turn_on() } else { Ok(()) }
     }
 
+    pub fn settings(&self) -> Settings {
+        self.settings.lock().unwrap().clone()
+    }
+
+    /// Change startup options, save them, and update Windows' startup entries.
+    pub fn update_startup(&self, edit: impl FnOnce(&mut Settings)) -> Result<crate::startup::SyncResult> {
+        let settings = {
+            let mut s = self.settings.lock().unwrap();
+            edit(&mut s);
+            s.save();
+            s.clone()
+        };
+        crate::startup::sync(&settings)
+    }
+
     /// Save the relay server address and key for bonded mode.
     pub fn set_relay(&self, server: &str, key: &str) -> Result<()> {
         let server = server.trim();

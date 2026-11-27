@@ -24,13 +24,14 @@ pub fn relaunch_elevated() -> anyhow::Result<()> {
         let exe = std::env::current_exe()?;
         let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
         let verb = wide(std::ffi::OsStr::new("runas"));
+        let params = wide(std::ffi::OsStr::new(crate::startup::RELAUNCH_ARG));
         let file = wide(exe.as_os_str());
         let result = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
                 verb.as_ptr(),
                 file.as_ptr(),
-                std::ptr::null(),
+                params.as_ptr(),
                 std::ptr::null(),
                 SW_SHOWNORMAL,
             )

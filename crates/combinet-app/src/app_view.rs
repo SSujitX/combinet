@@ -139,7 +139,7 @@ impl AppView {
             })
     }
 
-    fn render_link(&self, link: &LinkSnapshot, cx: &Context<Self>) -> impl IntoElement {
+    fn render_link(&self, link: &LinkSnapshot, last: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let icon = match link.kind {
             LinkKind::WiFi => IconName::Wifi,
@@ -174,8 +174,7 @@ impl AppView {
             .px_4()
             .py_3()
             .items_center()
-            .border_b_1()
-            .border_color(theme.border)
+            .when(!last, |row| row.border_b_1().border_color(theme.border))
             .when(!link.enabled, |row| row.opacity(0.55))
             .child(Icon::new(icon).text_color(theme.muted_foreground))
             .child(
@@ -245,16 +244,17 @@ impl AppView {
                 .into_any_element();
         }
 
+        let last = self.snapshot.links.len().saturating_sub(1);
         let rows: Vec<AnyElement> = self
             .snapshot
             .links
             .iter()
-            .map(|link| self.render_link(link, cx).into_any_element())
+            .enumerate()
+            .map(|(i, link)| self.render_link(link, i == last, cx).into_any_element())
             .collect();
 
         div()
             .id("links")
-            .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .rounded_lg()
@@ -312,6 +312,7 @@ impl Render for AppView {
                     ),
             )
             .child(self.render_links(cx))
+            .child(div().flex_1())
             .child(
                 Checkbox::new("sticky")
                     .checked(snap.sticky_sites)

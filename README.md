@@ -1,65 +1,186 @@
-<p align="center"><img src="assets/logo-1024.png" width="128" alt="Combinet logo"></p>
+<p align="center"><img src="assets/logo-1024.png" width="112" alt="Combinet logo"></p>
 
-# Combinet
+<h1 align="center">Combinet</h1>
 
-Use all your internet connections at once on Windows: Wi-Fi, Ethernet, a
-phone over USB tethering, mobile broadband. If one drops, traffic keeps
-flowing over the others. Built in Rust with [GPUI Kit](https://gpui-kit.com).
+<p align="center">
+  <b>Combine every internet connection on your PC into one.</b><br>
+  Wi-Fi + Ethernet + phone tethering + mobile broadband, used together, with automatic failover.
+</p>
 
-## How it works
+<p align="center">
+  <a href="https://github.com/SSujitX/combinet/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/SSujitX/combinet?label=release&color=4f46e5"></a>
+  <a href="https://github.com/SSujitX/combinet/actions/workflows/build.yml"><img alt="Build" src="https://github.com/SSujitX/combinet/actions/workflows/build.yml/badge.svg"></a>
+  <a href="https://github.com/SSujitX/combinet/actions/workflows/release.yml"><img alt="Release workflow" src="https://github.com/SSujitX/combinet/actions/workflows/release.yml/badge.svg"></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4">
+  <img alt="Relay" src="https://img.shields.io/badge/relay-Linux-f59e0b">
+  <img alt="Rust" src="https://img.shields.io/badge/rust-2024-b7410e">
+  <img alt="UI" src="https://img.shields.io/badge/UI-GPUI%20Kit-14b8a6">
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-22c55e"></a>
+</p>
 
-Combinet runs a local proxy on `127.0.0.1:8899` that speaks HTTP and SOCKS5.
-When you turn it on, it points Windows' proxy settings at itself, so browsers
-and most apps go through it. When you turn it off (or close the app), your
-original proxy settings are put back.
+---
 
-- **Every new connection** goes out over the link with the most spare
-  capacity. Faster links get more connections.
-- **Each link is pinned** to its own adapter with `IP_UNICAST_IF`, so traffic
-  really leaves through Wi-Fi, Ethernet or the phone, not just the default route.
-- **Health checks** run every 3 seconds against 1.1.1.1 and 8.8.8.8 through
-  each link. A link that loses the internet is skipped until it recovers.
-- **Failover**: if a link fails while opening a connection, the next link is
-  tried straight away. If none work, Windows' normal route is used.
+## What it does
 
-## What it can and cannot do
+Plug in a phone over USB, join a Wi-Fi network and keep your Ethernet cable in.
+Combinet uses all of them at the same time and keeps you online when one drops.
 
-- Pages, downloads and apps that open several connections use all links
-  together. A single connection (one video stream, one big single-connection
-  download) still runs over one link, but keeps working if another link drops.
-- Apps that ignore Windows proxy settings (most games, some launchers) use
-  your normal connection. You can point apps that support SOCKS5 at
-  `127.0.0.1:8899` yourself.
-- UDP (QUIC, games, calls) is not combined. Browsers fall back to TCP when a
-  proxy is set.
-- Combining a single stream across links needs a relay server (a VPS) and a
-  virtual network adapter. That is a later step.
+It has three modes. Pick one in the app:
 
-## Project layout
+| Mode | What uses it | Speed from one download | Needs |
+| --- | --- | --- | --- |
+| **Browsers** | Apps that follow Windows proxy settings (browsers, most apps) | One link per connection; many connections spread over all links | Nothing |
+| **Every app** | Every app on the PC, games included | One link per connection; many connections spread over all links | Administrator |
+| **Bonded** | Every app, like one normal internet connection | **All links at once, even for a single download, stream or call** | Administrator + your relay server |
 
-| Crate | What it is |
-| --- | --- |
-| `crates/combinet-core` | Adapter discovery, health checks, link selection, the HTTP/SOCKS5 proxy and Windows proxy settings |
-| `crates/combinet-app` | The GPUI Kit desktop app (`Combinet.exe`) |
-| `crates/combinet-cli` | Headless version for testing (`combinet-cli.exe`) |
+Every mode fails over: if a link stops reaching the internet it is skipped
+within seconds, and new traffic uses the links that still work.
 
-## Building
+## Why bonding needs a relay server
 
-The exe is built by GitHub Actions on every push to `main`
-(`.github/workflows/build.yml`), so you don't need Visual Studio locally.
-Download it from the run's **Artifacts**, or push a tag like `v0.1.0` to
-publish a release with a zip.
+A single TCP connection belongs to one IP address, so a website can't receive
+half of a download over Wi-Fi and half over 4G. Download managers like
+[Plexo](https://github.com/anmolkapil/plexo) get around this only for their own
+files, by splitting each file into byte ranges. To make **everything** faster,
+something on the internet side has to put the pieces back together. That is
+the relay (Speedify does the same thing with its own servers):
 
-Locally, the Rust GNU toolchain builds debug versions without Visual Studio:
-
-```powershell
-cargo run -p combinet-app                  # debug GUI
-cargo run -p combinet-cli -- --port 8899   # headless, for testing
-curl -x http://127.0.0.1:8899 https://example.com
+```
+ Your PC                                  Your relay (VPS)             Internet
+┌──────────────────────┐   Wi-Fi  ───►  ┌──────────────────────┐
+│ apps → Combinet      │   Ethernet ──► │ decrypt, reorder,    │ ──one IP──► websites,
+│ adapter → encrypt,   │   Phone  ───►  │ send via NAT         │             games, calls
+│ split across links   │  ◄── replies split across all links ──┘
+└──────────────────────┘
 ```
 
-Release builds precompile GPUI's shaders with `fxc.exe`, which comes with the
-Windows SDK, so `cargo build --release -p combinet-app` needs the SDK installed
-(GitHub Actions has it).
+- Each IP packet is encrypted (XChaCha20-Poly1305 with a key only you have) and
+  sent over whichever link has room. Faster links get a bigger share, measured
+  continuously from probe feedback.
+- The relay puts packets back in order and sends them out from its single IP.
+  Replies are spread across your links the same way.
+- A link that stops answering is dropped from the mix within about 3 seconds.
 
-Settings are stored in `%APPDATA%\Combinet\settings.json`.
+Measured in the Docker test (`tests/bonding`), each link capped at 5 Mbit/s,
+**one** download connection:
+
+| Setup | Speed |
+| --- | --- |
+| One link through the relay | 2.9 Mbit/s |
+| Two links bonded | **6.0 Mbit/s** |
+| One link pulled mid-download | download kept going |
+
+## Install
+
+1. Download **`Combinet-vX.Y.Z-windows-x64.exe`** from the
+   [latest release](https://github.com/SSujitX/combinet/releases/latest). It's a
+   single file, with the Wintun driver built in.
+2. Run it, connect your internet sources (Wi-Fi, Ethernet, USB tethering), pick
+   a mode and switch it on.
+3. For **Every app** or **Bonded**, click **Restart as administrator** when the app asks.
+
+### Set up a relay for Bonded mode
+
+You need a small Linux VPS (any $5/month Ubuntu/Debian x86_64 server close to
+you, e.g. OVHcloud, Vultr, Hetzner). On the server:
+
+```sh
+curl -fsSL https://github.com/SSujitX/combinet/releases/latest/download/install-relay.sh | sudo sh
+```
+
+It installs `combinet-relay` as a systemd service, opens UDP 51877 in `ufw`,
+and prints the **server address and key**. In Combinet choose
+**Bonded → Relay settings…**, paste both and switch on.
+
+Or with Docker:
+
+```sh
+docker build -f deploy/relay/Dockerfile -t combinet-relay .
+docker run -d --name combinet-relay --restart unless-stopped \
+  --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.ip_forward=1 \
+  -p 51877:51877/udp -e COMBINET_KEY=$(docker run --rm combinet-relay genkey) combinet-relay
+```
+
+Open UDP port 51877 in your provider's firewall too.
+
+## Features
+
+- **Connections list:** finds Wi-Fi (with network name and signal), Ethernet,
+  USB-tethered phones and mobile broadband. Live speed, latency and an on/off
+  switch for each.
+- **Health checks** through every link every 3 s, plus instant failover.
+- **Speed test** against OVHcloud (Mumbai, Singapore, Sydney, France, Canada,
+  USA) and Vultr (Mumbai, Delhi, Bangalore, Singapore, Tokyo, Frankfurt,
+  London, Los Angeles). Test one link, several or all together.
+- **Safe system changes:** the proxy settings and the virtual adapter are
+  undone when you switch off or close the app, and after a crash.
+- Single portable `.exe` built with [GPUI Kit](https://gpui-kit.com).
+
+## Limits
+
+- Bonded mode carries IPv4. IPv6 traffic keeps using your normal connection.
+- Bonded speed can't exceed what the relay's own connection can carry.
+- One PC per relay key.
+- In Browsers and Every app modes a single connection still uses one link (it
+  moves to another link if that one drops).
+
+## How it's built
+
+| Crate | Purpose |
+| --- | --- |
+| [`combinet-core`](crates/combinet-core) | Link discovery and health checks, link selection, HTTP/SOCKS5 proxy, Every-app capture (Wintun + [ipstack](https://crates.io/crates/ipstack)), speed test, Windows proxy settings |
+| [`combinet-tunnel`](crates/combinet-tunnel) | Bonding protocol (encryption, reordering, weighted multi-path scheduling), virtual adapter, bonding client, relay server |
+| [`combinet-app`](crates/combinet-app) | The desktop app (GPUI Kit) |
+| [`combinet-relay`](crates/combinet-relay) | Relay server binary for Linux (`serve`, `genkey`, and a Linux test `client`) |
+| [`combinet-cli`](crates/combinet-cli) | Headless proxy and speed test, for testing |
+
+Each socket is pinned to its link with `IP_UNICAST_IF` (Windows) or
+`SO_BINDTODEVICE` (Linux), so traffic really leaves through Wi-Fi, Ethernet or
+the phone instead of following the routing table.
+
+## Development
+
+```powershell
+cargo run -p combinet-app                     # debug GUI (GNU or MSVC toolchain)
+cargo test -p combinet-core -p combinet-tunnel
+cargo run -p combinet-cli -- --servers        # list speed test servers
+cargo run -p combinet-cli -- --speedtest 1    # test OVHcloud Singapore
+```
+
+Release builds precompile GPUI's shaders with `fxc.exe` from the Windows SDK,
+so they need MSVC + the SDK (GitHub Actions has both). `scripts/fetch-wintun.ps1`
+downloads the signed `wintun.dll` that gets built into the exe.
+
+Bonding end-to-end test (needs Docker):
+
+```sh
+docker compose -f tests/bonding/compose.yml up -d --build
+docker compose -f tests/bonding/compose.yml exec client sh /test/run.sh
+docker compose -f tests/bonding/compose.yml down
+```
+
+## Versioning and releases
+
+The version lives in one file, [`VERSION`](VERSION). `scripts/version.py`
+keeps `Cargo.toml` and `Cargo.lock` in step:
+
+```sh
+python scripts/version.py show
+python scripts/version.py bump patch    # or minor / major
+python scripts/version.py check
+```
+
+To release: **Actions → Release → Run workflow** and pick `patch`, `minor`,
+`major` or `current`. The workflow bumps `VERSION`, commits, tags `vX.Y.Z`,
+builds the Windows app and the Linux relay, and publishes a GitHub Release with
+notes grouped by commit type (`feat`, `fix`, …) and `SHA256SUMS`.
+
+## Credits
+
+- [Wintun](https://www.wintun.net/) by the WireGuard project (virtual adapter driver)
+- [GPUI Kit](https://gpui-kit.com) by Longbridge (UI)
+- [Plexo](https://github.com/anmolkapil/plexo), whose per-adapter socket pinning inspired the link handling
+
+## License
+
+[MIT](LICENSE)

@@ -6,6 +6,8 @@
 //! recovers, so traffic keeps flowing as long as any one link works.
 
 mod bind;
+mod capture;
+pub mod elevate;
 mod engine;
 pub mod links;
 mod pool;
@@ -15,11 +17,12 @@ pub mod snapshot;
 pub mod speedtest;
 pub mod sysproxy;
 pub mod wlan;
+mod vpn;
 
 pub use engine::Engine;
 pub use links::LinkKind;
-pub use settings::Settings;
+pub use settings::{Mode, Settings};
 pub use speedtest::{
     LinkSpeed, LinkTestStatus, SERVERS, SpeedServer, SpeedTestSnapshot, TestSize, format_mbps,
 };
-pub use snapshot::{LinkHealth, LinkSnapshot, Snapshot, format_bytes, format_rate};
+pub use snapshot::{BondLink, BondStatus, LinkHealth, LinkSnapshot, Snapshot, format_bytes, format_rate};

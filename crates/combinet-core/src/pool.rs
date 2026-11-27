@@ -116,6 +116,9 @@ pub(crate) struct Pool {
     sticky: Mutex<HashMap<String, (String, Instant)>>,
     round_robin: AtomicUsize,
     pub direct_connections: AtomicUsize,
+    /// Fall back to Windows' normal route when no link works. Must be off
+    /// while a tunnel owns the default route, or traffic would loop into it.
+    allow_direct: std::sync::atomic::AtomicBool,
 }
 
 impl Pool {
@@ -127,6 +130,7 @@ impl Pool {
             sticky: Mutex::new(HashMap::new()),
             round_robin: AtomicUsize::new(0),
             direct_connections: AtomicUsize::new(0),
+            allow_direct: true.into(),
         }
     }
 
@@ -292,6 +296,42 @@ impl Pool {
             .collect()
     }
 
+    pub fn set_allow_direct(&self, on: bool) {
+        self.allow_direct.store(on, Ordering::Relaxed);
+    }
+
+    /// The best link for a new UDP flow, counted as one open connection
+    /// until the returned guard drops.
+    pub fn udp_route(&self, site: &str) -> Option<(ConnectionGuard, Arc<Link>, u32, std::net::Ipv4Addr)> {
+        self.candidates(site).into_iter().find_map(|l| {
+            let (index, ip) = l.target()?;
+            l.connections.fetch_add(1, Ordering::Relaxed);
+            Some((ConnectionGuard(Some(l.clone())), l, index, ip))
+        })
+    }
+
+    /// Switched-on, connected links to bond: (id, interface index, address).
+    pub fn bond_routes(&self) -> Vec<(String, u32, std::net::Ipv4Addr)> {
+        self.links
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|l| self.is_enabled(&l.id))
+            .filter_map(|l| {
+                let (index, ip) = l.target()?;
+                Some((l.id.clone(), index, ip))
+            })
+            .collect()
+    }
+
+    /// Count tunnel traffic toward a link's speed display.
+    pub fn add_traffic(&self, id: &str, tx: u64, rx: u64) {
+        if let Some(l) = self.links.read().unwrap().iter().find(|l| l.id == id) {
+            l.tx.fetch_add(tx, Ordering::Relaxed);
+            l.rx.fetch_add(rx, Ordering::Relaxed);
+        }
+    }
+
     /// Links to try for a new connection, best first.
     ///
     /// Healthy links are ranked by live connections relative to how fast each
@@ -385,6 +425,9 @@ impl Pool {
             }
         }
 
+        if !self.allow_direct.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "no link could reach the site"));
+        }
         // No usable link (or IPv6-only site): use Windows' normal route.
         let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&addrs[..]))
             .await

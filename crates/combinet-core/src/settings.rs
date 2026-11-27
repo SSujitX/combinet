@@ -4,6 +4,35 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 8899;
 
+/// How Combinet carries traffic when it is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    /// Local proxy; browsers and apps that follow Windows proxy settings.
+    #[default]
+    Proxy,
+    /// Virtual adapter catches every app; each connection uses the best link.
+    EveryApp,
+    /// Every packet is spread over all links to your relay server.
+    Bonded,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Proxy, Mode::EveryApp, Mode::Bonded];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Proxy => "Browsers",
+            Mode::EveryApp => "Every app",
+            Mode::Bonded => "Bonded",
+        }
+    }
+
+    /// Needs the virtual network adapter, which needs administrator rights.
+    pub fn needs_admin(self) -> bool {
+        !matches!(self, Mode::Proxy)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -15,6 +44,11 @@ pub struct Settings {
     pub sticky_sites: bool,
     /// Point Windows proxy settings at Combinet while it is on.
     pub system_proxy: bool,
+    pub mode: Mode,
+    /// Relay server for bonded mode: "host" or "host:port".
+    pub relay_server: String,
+    /// Relay key, 64 hex characters.
+    pub relay_key: String,
 }
 
 impl Default for Settings {
@@ -24,6 +58,9 @@ impl Default for Settings {
             disabled_links: Vec::new(),
             sticky_sites: false,
             system_proxy: true,
+            mode: Mode::default(),
+            relay_server: String::new(),
+            relay_key: String::new(),
         }
     }
 }

@@ -1,26 +1,51 @@
 //! The public handle the UI talks to.
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
+use combinet_tunnel::{BondClient, BondPath, DEFAULT_RELAY_PORT, Key, LinkBind};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::pool::Pool;
-use crate::settings::Settings;
-use crate::snapshot::Snapshot;
+use crate::settings::{Mode, Settings};
+use crate::snapshot::{BondLink, BondStatus, Snapshot};
 use crate::speedtest::{self, SpeedServer, SpeedTestRun, SpeedTestSnapshot, TestSize};
-use crate::{proxy, sysproxy};
+use crate::{capture, elevate, proxy, sysproxy, vpn};
 
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
 const RATE_EVERY: Duration = Duration::from_secs(1);
+/// How often bonded mode re-checks which links to use.
+const BOND_PATHS_EVERY: Duration = Duration::from_secs(2);
 
-struct Running {
-    accept: JoinHandle<()>,
-    port: u16,
-    system_proxy: bool,
+enum Active {
+    Proxy {
+        accept: JoinHandle<()>,
+        port: u16,
+        system_proxy: bool,
+    },
+    EveryApp {
+        task: JoinHandle<()>,
+        _tunnel: vpn::Tunnel,
+    },
+    Bonded {
+        client: Arc<BondClient>,
+        updater: JoinHandle<()>,
+        relay: SocketAddrV4,
+        _tunnel: vpn::Tunnel,
+    },
+}
+
+impl Active {
+    fn mode(&self) -> Mode {
+        match self {
+            Active::Proxy { .. } => Mode::Proxy,
+            Active::EveryApp { .. } => Mode::EveryApp,
+            Active::Bonded { .. } => Mode::Bonded,
+        }
+    }
 }
 
 /// Owns the network runtime. Adapter discovery and health checks run as soon
@@ -29,7 +54,7 @@ pub struct Engine {
     runtime: Runtime,
     pool: Arc<Pool>,
     settings: Mutex<Settings>,
-    running: Mutex<Option<Running>>,
+    active: Mutex<Option<Active>>,
     error: Mutex<Option<String>>,
     speed_test: Mutex<Option<Arc<SpeedTestRun>>>,
 }
@@ -73,25 +98,46 @@ impl Engine {
             runtime,
             pool,
             settings: Mutex::new(settings),
-            running: Mutex::new(None),
+            active: Mutex::new(None),
             error: Mutex::new(None),
             speed_test: Mutex::new(None),
         }))
     }
 
     pub fn is_running(&self) -> bool {
-        self.running.lock().unwrap().is_some()
+        self.active.lock().unwrap().is_some()
     }
 
-    /// Start the local proxy and, if configured, point Windows at it.
+    /// Start carrying traffic in the configured mode.
     pub fn turn_on(&self) -> Result<()> {
-        let mut running = self.running.lock().unwrap();
-        if running.is_some() {
+        let mut active = self.active.lock().unwrap();
+        if active.is_some() {
             return Ok(());
         }
-        let result = (|| -> Result<Running> {
-            let settings = self.settings.lock().unwrap().clone();
-            let (listener, port) = self.runtime.block_on(async {
+        let settings = self.settings.lock().unwrap().clone();
+        let result = match settings.mode {
+            Mode::Proxy => self.start_proxy(&settings),
+            Mode::EveryApp => self.start_every_app(),
+            Mode::Bonded => self.start_bonded(&settings),
+        };
+        match result {
+            Ok(a) => {
+                *active = Some(a);
+                *self.error.lock().unwrap() = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.pool.set_allow_direct(true);
+                *self.error.lock().unwrap() = Some(format!("{e:#}"));
+                Err(e)
+            }
+        }
+    }
+
+    fn start_proxy(&self, settings: &Settings) -> Result<Active> {
+        let (listener, port) = self
+            .runtime
+            .block_on(async {
                 // Use the configured port, or the next free one.
                 let mut last = None;
                 for port in settings.port..settings.port.saturating_add(10) {
@@ -103,39 +149,124 @@ impl Engine {
                 Err(last.unwrap())
             })
             .with_context(|| format!("port {} is busy", settings.port))?;
-            let accept = self.runtime.spawn(proxy::serve(listener, self.pool.clone()));
-            if settings.system_proxy {
-                if let Err(e) = sysproxy::enable(port) {
-                    accept.abort();
-                    return Err(e.context("could not change Windows proxy settings"));
-                }
-            }
-            Ok(Running { accept, port, system_proxy: settings.system_proxy })
-        })();
-        match result {
-            Ok(r) => {
-                *running = Some(r);
-                *self.error.lock().unwrap() = None;
-                Ok(())
-            }
-            Err(e) => {
-                *self.error.lock().unwrap() = Some(format!("{e:#}"));
-                Err(e)
+        let accept = self.runtime.spawn(proxy::serve(listener, self.pool.clone()));
+        if settings.system_proxy {
+            if let Err(e) = sysproxy::enable(port) {
+                accept.abort();
+                return Err(e.context("could not change Windows proxy settings"));
             }
         }
+        Ok(Active::Proxy { accept, port, system_proxy: settings.system_proxy })
     }
 
-    /// Stop accepting new connections and restore Windows proxy settings.
-    /// Connections already open finish on their own.
+    fn start_every_app(&self) -> Result<Active> {
+        anyhow::ensure!(elevate::is_elevated(), "Every app mode needs Combinet to run as administrator.");
+        let _guard = self.runtime.enter();
+        let tunnel = vpn::open()?;
+        // With the tunnel holding the default route, a "direct" connection
+        // would loop straight back into it.
+        self.pool.set_allow_direct(false);
+        let task = self.runtime.spawn(capture::run(tunnel.device.clone(), self.pool.clone()));
+        Ok(Active::EveryApp { task, _tunnel: tunnel })
+    }
+
+    fn start_bonded(&self, settings: &Settings) -> Result<Active> {
+        anyhow::ensure!(elevate::is_elevated(), "Bonded mode needs Combinet to run as administrator.");
+        let key = Key::from_hex(&settings.relay_key)
+            .context("set the relay key first (64 hex characters from combinet-relay genkey)")?;
+        let relay = resolve_relay(&settings.relay_server)?;
+        let _guard = self.runtime.enter();
+        let tunnel = vpn::open()?;
+        self.pool.set_allow_direct(false);
+
+        let pool = self.pool.clone();
+        let hook: combinet_tunnel::TrafficHook = Arc::new(move |id, tx, rx| pool.add_traffic(id, tx, rx));
+        let client = Arc::new(BondClient::start(&key, tunnel.device.clone(), Some(hook)));
+
+        let pool = self.pool.clone();
+        let paths_client = client.clone();
+        let server = SocketAddr::V4(relay);
+        let updater = self.runtime.spawn(async move {
+            loop {
+                let paths: Vec<BondPath> = pool
+                    .bond_routes()
+                    .into_iter()
+                    .map(|(id, index, ip)| BondPath { id, bind: LinkBind::Interface { index, ip }, server })
+                    .collect();
+                paths_client.set_paths(&paths);
+                tokio::time::sleep(BOND_PATHS_EVERY).await;
+            }
+        });
+        Ok(Active::Bonded { client, updater, relay, _tunnel: tunnel })
+    }
+
+    /// Stop carrying traffic and put Windows back the way it was.
+    /// Proxy connections already open finish on their own.
     pub fn turn_off(&self) -> Result<()> {
-        let Some(r) = self.running.lock().unwrap().take() else {
+        let Some(active) = self.active.lock().unwrap().take() else {
             return Ok(());
         };
-        r.accept.abort();
-        if r.system_proxy {
-            sysproxy::disable().context("could not restore Windows proxy settings")?;
+        let result = match active {
+            Active::Proxy { accept, system_proxy, .. } => {
+                accept.abort();
+                if system_proxy {
+                    sysproxy::disable().context("could not restore Windows proxy settings")
+                } else {
+                    Ok(())
+                }
+            }
+            Active::EveryApp { task, _tunnel } => {
+                task.abort();
+                drop(_tunnel);
+                Ok(())
+            }
+            Active::Bonded { client, updater, _tunnel, .. } => {
+                updater.abort();
+                drop(client);
+                drop(_tunnel);
+                Ok(())
+            }
+        };
+        self.pool.set_allow_direct(true);
+        result
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.settings.lock().unwrap().mode
+    }
+
+    /// Choose how traffic is carried. If Combinet is on, it restarts in the
+    /// new mode.
+    pub fn set_mode(&self, mode: Mode) -> Result<()> {
+        let was_on = self.is_running();
+        if was_on {
+            self.turn_off()?;
         }
+        {
+            let mut s = self.settings.lock().unwrap();
+            s.mode = mode;
+            s.save();
+        }
+        *self.error.lock().unwrap() = None;
+        if was_on { self.turn_on() } else { Ok(()) }
+    }
+
+    /// Save the relay server address and key for bonded mode.
+    pub fn set_relay(&self, server: &str, key: &str) -> Result<()> {
+        let server = server.trim();
+        let key = key.trim().to_ascii_lowercase();
+        anyhow::ensure!(!server.is_empty(), "enter the relay server address");
+        anyhow::ensure!(Key::from_hex(&key).is_some(), "the key must be 64 hex characters");
+        let mut s = self.settings.lock().unwrap();
+        s.relay_server = server.to_string();
+        s.relay_key = key;
+        s.save();
         Ok(())
+    }
+
+    pub fn relay_settings(&self) -> (String, String) {
+        let s = self.settings.lock().unwrap();
+        (s.relay_server.clone(), s.relay_key.clone())
     }
 
     /// Look for new or changed adapters now instead of waiting for the next scan.
@@ -186,19 +317,63 @@ impl Engine {
     pub fn snapshot(&self) -> Snapshot {
         let links = self.pool.snapshot();
         let settings = self.settings.lock().unwrap();
-        let running = self.running.lock().unwrap();
+        let active = self.active.lock().unwrap();
+        let bond = match active.as_ref() {
+            Some(Active::Bonded { client, relay, .. }) => Some(BondStatus {
+                relay: relay.to_string(),
+                connected: client.connected(),
+                links: client
+                    .stats()
+                    .into_iter()
+                    .map(|p| BondLink {
+                        id: p.id,
+                        alive: p.alive,
+                        rtt_ms: p.rtt.map(|r| r.as_millis() as u32),
+                        share_bps: p.weight,
+                    })
+                    .collect(),
+            }),
+            _ => None,
+        };
         Snapshot {
-            running: running.is_some(),
-            port: running.as_ref().map(|r| r.port).unwrap_or(settings.port),
+            running: active.is_some(),
+            mode: active.as_ref().map(|a| a.mode()).unwrap_or(settings.mode),
+            elevated: elevate::is_elevated(),
+            relay_configured: !settings.relay_server.is_empty() && Key::from_hex(&settings.relay_key).is_some(),
+            port: match active.as_ref() {
+                Some(Active::Proxy { port, .. }) => *port,
+                _ => settings.port,
+            },
             system_proxy: settings.system_proxy,
             sticky_sites: settings.sticky_sites,
             down_bps: links.iter().map(|l| l.down_bps).sum(),
             up_bps: links.iter().map(|l| l.up_bps).sum(),
             connections: links.iter().map(|l| l.connections).sum(),
             links,
+            bond,
             error: self.error.lock().unwrap().clone(),
         }
     }
+}
+
+/// "host" or "host:port" to an IPv4 socket address. Resolved before the
+/// tunnel comes up, while DNS still uses the normal route.
+fn resolve_relay(server: &str) -> Result<SocketAddrV4> {
+    let server = server.trim();
+    anyhow::ensure!(!server.is_empty(), "set the relay server address first");
+    let with_port = if server.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) {
+        server.to_string()
+    } else {
+        format!("{server}:{DEFAULT_RELAY_PORT}")
+    };
+    with_port
+        .to_socket_addrs()
+        .with_context(|| format!("could not find relay server {server}"))?
+        .find_map(|a| match a {
+            SocketAddr::V4(v4) => Some(v4),
+            _ => None,
+        })
+        .with_context(|| format!("relay server {server} has no IPv4 address"))
 }
 
 impl Drop for Engine {

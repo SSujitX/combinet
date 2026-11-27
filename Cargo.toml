@@ -1,7 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/combinet-core", "crates/combinet-cli", "crates/combinet-app"]
-default-members = ["crates/combinet-core", "crates/combinet-cli"]
+members = [
+    "crates/combinet-core",
+    "crates/combinet-cli",
+    "crates/combinet-app",
+    "crates/combinet-tunnel",
+    "crates/combinet-relay",
+]
+default-members = [
+    "crates/combinet-core",
+    "crates/combinet-cli",
+    "crates/combinet-tunnel",
+    "crates/combinet-relay",
+]
 
 [workspace.package]
 version = "0.1.0"

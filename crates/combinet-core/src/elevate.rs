@@ -1,0 +1,48 @@
+//! Administrator rights, needed to create the virtual network adapter.
+
+/// True when this process runs as administrator.
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Start this program again as administrator (Windows shows a UAC prompt).
+/// Returns `Ok` once the new copy is launching; the caller should then quit.
+pub fn relaunch_elevated() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe()?;
+        let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let verb = wide(std::ffi::OsStr::new("runas"));
+        let file = wide(exe.as_os_str());
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW returns a value greater than 32 on success.
+        if result as isize <= 32 {
+            anyhow::bail!("Windows did not start Combinet as administrator");
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        anyhow::bail!("only supported on Windows")
+    }
+}

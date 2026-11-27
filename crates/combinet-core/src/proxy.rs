@@ -247,8 +247,12 @@ async fn respond(client: &mut TcpStream, status: &str) -> io::Result<()> {
 // ---------------------------------------------------------------- relay
 
 /// Copy both directions until either side closes, counting bytes per link.
-async fn relay(client: TcpStream, upstream: TcpStream, link: Option<Arc<Link>>, early: Vec<u8>) {
-    let (client_r, client_w) = client.into_split();
+/// `client` is the app side: a local proxy connection or a tunnel stream.
+pub(crate) async fn relay<C>(client: C, upstream: TcpStream, link: Option<Arc<Link>>, early: Vec<u8>)
+where
+    C: AsyncRead + AsyncWrite + Send + 'static,
+{
+    let (client_r, client_w) = tokio::io::split(client);
     let (up_r, mut up_w) = upstream.into_split();
     if !early.is_empty() {
         if up_w.write_all(&early).await.is_err() {

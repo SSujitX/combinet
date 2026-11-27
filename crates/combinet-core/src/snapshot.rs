@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 
 use crate::links::LinkKind;
+use crate::settings::Mode;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkHealth {
@@ -50,9 +51,33 @@ impl LinkSnapshot {
     }
 }
 
+/// One link's state inside the bonded tunnel.
+#[derive(Clone, Debug)]
+pub struct BondLink {
+    pub id: String,
+    /// The relay answered on this link recently.
+    pub alive: bool,
+    pub rtt_ms: Option<u32>,
+    /// Share of traffic the scheduler gives this link, bytes per second.
+    pub share_bps: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct BondStatus {
+    pub relay: String,
+    /// At least one link reaches the relay.
+    pub connected: bool,
+    pub links: Vec<BondLink>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub running: bool,
+    pub mode: Mode,
+    /// Running as administrator (needed for Every app and Bonded).
+    pub elevated: bool,
+    pub relay_configured: bool,
+    pub bond: Option<BondStatus>,
     pub port: u16,
     pub system_proxy: bool,
     pub sticky_sites: bool,

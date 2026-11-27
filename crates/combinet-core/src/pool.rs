@@ -1,0 +1,369 @@
+//! The set of internet connections, their health, traffic counters, and the
+//! logic that decides which connection each new request uses.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::{SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use tokio::net::TcpStream;
+
+use crate::bind::connect_via;
+use crate::links::{DiscoveredLink, discover};
+use crate::snapshot::{LinkHealth, LinkSnapshot};
+
+/// Probe targets for health checks (two providers, so one outage is not a link failure).
+const PROBES: [SocketAddrV4; 2] = [
+    SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 443),
+    SocketAddrV4::new(std::net::Ipv4Addr::new(8, 8, 8, 8), 443),
+];
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// A link is marked offline after this many failures in a row.
+const FAILURES_TO_OFFLINE: u32 = 2;
+/// Lowest capacity assumed for a link, in bytes per second (about 2 Mbit/s).
+const MIN_WEIGHT: f64 = 250_000.0;
+const STICKY_TTL: Duration = Duration::from_secs(600);
+
+pub(crate) struct LinkMeta {
+    pub info: DiscoveredLink,
+    pub present: bool,
+    pub health: LinkHealth,
+    pub latency_ms: Option<u32>,
+    pub failures: u32,
+    pub down_bps: f64,
+    pub up_bps: f64,
+    pub peak_bps: f64,
+    last_rx: u64,
+    last_tx: u64,
+}
+
+pub(crate) struct Link {
+    pub id: String,
+    pub meta: Mutex<LinkMeta>,
+    pub connections: AtomicUsize,
+    pub rx: AtomicU64,
+    pub tx: AtomicU64,
+}
+
+impl Link {
+    fn new(info: DiscoveredLink) -> Self {
+        Self {
+            id: info.id.clone(),
+            meta: Mutex::new(LinkMeta {
+                info,
+                present: true,
+                health: LinkHealth::Checking,
+                latency_ms: None,
+                failures: 0,
+                down_bps: 0.0,
+                up_bps: 0.0,
+                peak_bps: 0.0,
+                last_rx: 0,
+                last_tx: 0,
+            }),
+            connections: AtomicUsize::new(0),
+            rx: AtomicU64::new(0),
+            tx: AtomicU64::new(0),
+        }
+    }
+
+    fn target(&self) -> (u32, std::net::Ipv4Addr) {
+        let m = self.meta.lock().unwrap();
+        (m.info.index, m.info.ipv4)
+    }
+
+    pub fn record_success(&self, latency: Option<Duration>) {
+        let mut m = self.meta.lock().unwrap();
+        m.failures = 0;
+        m.health = LinkHealth::Online;
+        if let Some(l) = latency {
+            m.latency_ms = Some(l.as_millis().min(u32::MAX as u128) as u32);
+        }
+    }
+
+    pub fn record_failure(&self) {
+        let mut m = self.meta.lock().unwrap();
+        m.failures += 1;
+        if m.failures >= FAILURES_TO_OFFLINE || m.health == LinkHealth::Checking {
+            m.health = LinkHealth::Offline;
+            m.latency_ms = None;
+        }
+    }
+}
+
+/// Decrements a link's live connection count when a proxied connection ends.
+pub(crate) struct ConnectionGuard(Option<Arc<Link>>);
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        if let Some(link) = &self.0 {
+            link.connections.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+pub(crate) struct Pool {
+    links: RwLock<Vec<Arc<Link>>>,
+    disabled: RwLock<Vec<String>>,
+    sticky_sites: std::sync::atomic::AtomicBool,
+    sticky: Mutex<HashMap<String, (String, Instant)>>,
+    round_robin: AtomicUsize,
+    pub direct_connections: AtomicUsize,
+}
+
+impl Pool {
+    pub fn new(disabled: Vec<String>, sticky_sites: bool) -> Self {
+        Self {
+            links: RwLock::new(Vec::new()),
+            disabled: RwLock::new(disabled),
+            sticky_sites: sticky_sites.into(),
+            sticky: Mutex::new(HashMap::new()),
+            round_robin: AtomicUsize::new(0),
+            direct_connections: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn set_link_enabled(&self, id: &str, enabled: bool) -> Vec<String> {
+        let mut disabled = self.disabled.write().unwrap();
+        disabled.retain(|d| d != id);
+        if !enabled {
+            disabled.push(id.to_string());
+        }
+        disabled.clone()
+    }
+
+    pub fn set_sticky_sites(&self, on: bool) {
+        self.sticky_sites.store(on, Ordering::Relaxed);
+        if !on {
+            self.sticky.lock().unwrap().clear();
+        }
+    }
+
+    fn is_enabled(&self, id: &str) -> bool {
+        !self.disabled.read().unwrap().iter().any(|d| d == id)
+    }
+
+    /// Re-scan adapters: add new ones, refresh changed ones, mark missing ones.
+    pub fn refresh_adapters(&self) {
+        let found = discover();
+        let mut links = self.links.write().unwrap();
+        for link in links.iter() {
+            let mut m = link.meta.lock().unwrap();
+            match found.iter().find(|f| f.id == link.id) {
+                Some(info) => {
+                    if m.info != *info {
+                        // Address changed (e.g. reconnected to another Wi-Fi): re-check.
+                        if m.info.ipv4 != info.ipv4 {
+                            m.health = LinkHealth::Checking;
+                            m.failures = 0;
+                        }
+                        m.info = info.clone();
+                    }
+                    if !m.present {
+                        m.present = true;
+                        m.health = LinkHealth::Checking;
+                        m.failures = 0;
+                    }
+                }
+                None => {
+                    m.present = false;
+                    m.health = LinkHealth::Offline;
+                    m.latency_ms = None;
+                }
+            }
+        }
+        for info in found {
+            if !links.iter().any(|l| l.id == info.id) {
+                links.push(Arc::new(Link::new(info)));
+            }
+        }
+        // Forget adapters that are gone and carry no traffic.
+        links.retain(|l| {
+            l.meta.lock().unwrap().present || l.connections.load(Ordering::Relaxed) > 0
+        });
+    }
+
+    /// Probe every present link at the same time.
+    pub async fn check_health(&self) {
+        let links: Vec<Arc<Link>> = self
+            .links
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|l| l.meta.lock().unwrap().present)
+            .cloned()
+            .collect();
+        let mut tasks = Vec::new();
+        for link in links {
+            tasks.push(tokio::spawn(async move {
+                let (index, ip) = link.target();
+                let started = Instant::now();
+                let mut ok = false;
+                for probe in PROBES {
+                    if connect_via(index, ip, probe, PROBE_TIMEOUT).await.is_ok() {
+                        ok = true;
+                        break;
+                    }
+                }
+                if ok {
+                    link.record_success(Some(started.elapsed()));
+                } else {
+                    link.record_failure();
+                }
+            }));
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
+    /// Update per-link speeds. Call once per `elapsed`.
+    pub fn update_rates(&self, elapsed: Duration) {
+        let secs = elapsed.as_secs_f64().max(0.001);
+        for link in self.links.read().unwrap().iter() {
+            let rx = link.rx.load(Ordering::Relaxed);
+            let tx = link.tx.load(Ordering::Relaxed);
+            let mut m = link.meta.lock().unwrap();
+            let down = (rx - m.last_rx) as f64 / secs;
+            let up = (tx - m.last_tx) as f64 / secs;
+            m.last_rx = rx;
+            m.last_tx = tx;
+            m.down_bps = m.down_bps * 0.4 + down * 0.6;
+            m.up_bps = m.up_bps * 0.4 + up * 0.6;
+            m.peak_bps = (m.peak_bps * 0.998).max(m.down_bps);
+        }
+    }
+
+    pub fn snapshot(&self) -> Vec<LinkSnapshot> {
+        self.links
+            .read()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                let m = l.meta.lock().unwrap();
+                LinkSnapshot {
+                    id: l.id.clone(),
+                    name: m.info.name.clone(),
+                    description: m.info.description.clone(),
+                    kind: m.info.kind,
+                    ipv4: m.info.ipv4,
+                    gateway: m.info.gateway,
+                    present: m.present,
+                    health: m.health,
+                    latency_ms: m.latency_ms,
+                    enabled: self.is_enabled(&l.id),
+                    down_bps: m.down_bps,
+                    up_bps: m.up_bps,
+                    connections: l.connections.load(Ordering::Relaxed),
+                    total_down: l.rx.load(Ordering::Relaxed),
+                    total_up: l.tx.load(Ordering::Relaxed),
+                }
+            })
+            .collect()
+    }
+
+    /// Links to try for a new connection, best first.
+    ///
+    /// Healthy links are ranked by live connections relative to how fast each
+    /// link has proven to be, so a faster link gets more of the traffic. If no
+    /// link is known to be healthy, every enabled link is tried anyway.
+    fn candidates(&self, site: &str) -> Vec<Arc<Link>> {
+        let links = self.links.read().unwrap();
+        let usable: Vec<&Arc<Link>> = links
+            .iter()
+            .filter(|l| self.is_enabled(&l.id) && l.meta.lock().unwrap().present)
+            .collect();
+        let rotate = self.round_robin.fetch_add(1, Ordering::Relaxed);
+        let mut scored: Vec<(f64, usize, Arc<Link>)> = usable
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let m = l.meta.lock().unwrap();
+                let weight = m.peak_bps.max(MIN_WEIGHT);
+                let conns = l.connections.load(Ordering::Relaxed) as f64;
+                let mut score = (conns + 1.0) / weight;
+                if m.health != LinkHealth::Online {
+                    score += 1e6; // only as a last resort
+                }
+                let order = (i + usable.len() - rotate % usable.len().max(1)) % usable.len().max(1);
+                (score, order, Arc::clone(l))
+            })
+            .collect();
+        scored.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.cmp(&b.1)));
+        let mut ordered: Vec<Arc<Link>> = scored.into_iter().map(|s| s.2).collect();
+
+        if self.sticky_sites.load(Ordering::Relaxed) {
+            let mut sticky = self.sticky.lock().unwrap();
+            sticky.retain(|_, (_, at)| at.elapsed() < STICKY_TTL);
+            if let Some((id, at)) = sticky.get_mut(site) {
+                if let Some(pos) = ordered.iter().position(|l| {
+                    l.id == *id && l.meta.lock().unwrap().health == LinkHealth::Online
+                }) {
+                    *at = Instant::now();
+                    let link = ordered.remove(pos);
+                    ordered.insert(0, link);
+                }
+            }
+        }
+        ordered
+    }
+
+    fn remember_site(&self, site: &str, link: &Link) {
+        if self.sticky_sites.load(Ordering::Relaxed) {
+            self.sticky
+                .lock()
+                .unwrap()
+                .insert(site.to_string(), (link.id.clone(), Instant::now()));
+        }
+    }
+
+    /// Open a connection to `host:port` through the best available link,
+    /// falling over to the next link if one fails.
+    pub async fn dial(&self, host: &str, port: u16) -> io::Result<(TcpStream, ConnectionGuard, Option<Arc<Link>>)> {
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+        let v4: Vec<SocketAddrV4> = addrs
+            .iter()
+            .filter_map(|a| match a {
+                SocketAddr::V4(v4) => Some(*v4),
+                _ => None,
+            })
+            .take(2)
+            .collect();
+
+        if !v4.is_empty() {
+            let mut last_err = None;
+            for link in self.candidates(host) {
+                let (index, ip) = link.target();
+                for dest in &v4 {
+                    let started = Instant::now();
+                    match connect_via(index, ip, *dest, CONNECT_TIMEOUT).await {
+                        Ok(stream) => {
+                            link.record_success(Some(started.elapsed()));
+                            link.connections.fetch_add(1, Ordering::Relaxed);
+                            self.remember_site(host, &link);
+                            return Ok((stream, ConnectionGuard(Some(link.clone())), Some(link)));
+                        }
+                        // The site itself refused: another link will not help.
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Err(e),
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+                link.record_failure();
+            }
+            if let Some(e) = last_err {
+                log::debug!("all links failed for {host}:{port}: {e}; trying direct");
+            }
+        }
+
+        // No usable link (or IPv6-only site): use Windows' normal route.
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&addrs[..]))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))??;
+        stream.set_nodelay(true).ok();
+        self.direct_connections.fetch_add(1, Ordering::Relaxed);
+        Ok((stream, ConnectionGuard(None), None))
+    }
+}

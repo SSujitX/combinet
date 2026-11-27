@@ -1,0 +1,16 @@
+[package]
+name = "combinet-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Combinet desktop app: combine every internet connection into one."
+
+[[bin]]
+name = "Combinet"
+path = "src/main.rs"
+
+[dependencies]
+combinet-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+gpui-kit = "0.11"

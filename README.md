@@ -48,17 +48,11 @@ The exe is built by GitHub Actions on every push to `main`
 Download it from the run's **Artifacts**, or push a tag like `v0.1.0` to
 publish a release with a zip.
 
-To build locally you need the MSVC toolchain (Visual Studio Build Tools with
-"Desktop development with C++" and a Windows SDK):
+It also builds locally with the Rust GNU toolchain (no Visual Studio needed):
 
 ```powershell
-cargo build --release -p combinet-app
-```
-
-The core and CLI also build with the GNU toolchain:
-
-```powershell
-cargo run -p combinet-cli -- --port 8899
+cargo build --release -p combinet-app      # targetelease\Combinet.exe
+cargo run -p combinet-cli -- --port 8899   # headless, for testing
 curl -x http://127.0.0.1:8899 https://example.com
 ```
 

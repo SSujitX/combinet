@@ -12,12 +12,20 @@ use crate::app_view::AppView;
 
 // The component bundle only carries its own default icons; embed the extra
 // Lucide icons this app draws, and fall back to the defaults for the rest.
-gpui_kit::assets::icon_assets!(ExtraIcons, [Wifi, Smartphone, Network, Globe, RefreshCw, Plus]);
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Wifi, Smartphone, Network, Globe, RefreshCw, Plus]
+);
 
 struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if path == app_view::LOGO {
+            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
+                "../../../assets/logo.png"
+            ))));
+        }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),

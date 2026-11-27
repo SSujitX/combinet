@@ -20,6 +20,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const REFRESH: Duration = Duration::from_secs(1);
+/// Asset path of the app logo, served by the app's asset source.
+pub const LOGO: &str = "combinet/logo.png";
 const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
 const NETWORK_SETTINGS: &str = "ms-settings:network-status";
 
@@ -44,13 +46,24 @@ impl AppView {
                 }
             }
         });
-        Self { engine, snapshot, _refresh }
+        Self {
+            engine,
+            snapshot,
+            _refresh,
+        }
     }
 
     fn set_running(&mut self, on: bool, cx: &mut Context<Self>) {
-        let result = if on { self.engine.turn_on() } else { self.engine.turn_off() };
+        let result = if on {
+            self.engine.turn_on()
+        } else {
+            self.engine.turn_off()
+        };
         if let Err(e) = result {
-            log::error!("could not switch Combinet {}: {e:#}", if on { "on" } else { "off" });
+            log::error!(
+                "could not switch Combinet {}: {e:#}",
+                if on { "on" } else { "off" }
+            );
         }
         self.snapshot = self.engine.snapshot();
         cx.notify();
@@ -98,7 +111,11 @@ impl AppView {
             )
         };
 
-        let icon_color = if snap.running { theme.success } else { theme.muted_foreground };
+        let icon_color = if snap.running {
+            theme.success
+        } else {
+            theme.muted_foreground
+        };
 
         v_flex()
             .gap_3()
@@ -117,7 +134,12 @@ impl AppView {
                             .flex_1()
                             .min_w_0()
                             .gap_0p5()
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
                             .child(
                                 div()
                                     .text_sm()
@@ -141,8 +163,16 @@ impl AppView {
                     h_flex()
                         .gap_4()
                         .text_sm()
-                        .child(stat("Download", format_rate(snap.down_bps), theme.muted_foreground))
-                        .child(stat("Upload", format_rate(snap.up_bps), theme.muted_foreground))
+                        .child(stat(
+                            "Download",
+                            format_rate(snap.down_bps),
+                            theme.muted_foreground,
+                        ))
+                        .child(stat(
+                            "Upload",
+                            format_rate(snap.up_bps),
+                            theme.muted_foreground,
+                        ))
                         .child(stat(
                             "Open connections",
                             snap.connections.to_string(),
@@ -232,7 +262,12 @@ impl AppView {
                         h_flex()
                             .gap_2()
                             .items_center()
-                            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(link.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(link.name.clone()),
+                            )
                             .child(status),
                     )
                     .child(
@@ -272,13 +307,14 @@ impl AppView {
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.border)
-                .child(div().font_weight(FontWeight::MEDIUM).child("No network adapters found"))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("Select Add connection to see how to connect Wi-Fi, Ethernet, or a phone."),
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("No network adapters found"),
                 )
+                .child(div().text_sm().text_color(theme.muted_foreground).child(
+                    "Select Add connection to see how to connect Wi-Fi, Ethernet, or a phone.",
+                ))
                 .into_any_element();
         }
 
@@ -308,7 +344,10 @@ impl Render for AppView {
         let theme = cx.theme();
         let snap = &self.snapshot;
         let connected = snap.links_connected();
-        let idle_wifi = snap.links.iter().any(|l| l.kind == LinkKind::WiFi && !l.connected);
+        let idle_wifi = snap
+            .links
+            .iter()
+            .any(|l| l.kind == LinkKind::WiFi && !l.connected);
         let error = (!snap.running).then(|| snap.error.clone()).flatten();
 
         v_flex()
@@ -318,7 +357,14 @@ impl Render for AppView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(img(LOGO).size(px(44.)).flex_none())
+                    .child(
                 v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .gap_0p5()
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Combinet"))
                     .child(
@@ -326,6 +372,7 @@ impl Render for AppView {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child("Use all your internet connections together. If one drops, the others keep you online."),
+                    ),
                     ),
             )
             .child(self.render_power(cx))

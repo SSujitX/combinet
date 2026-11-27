@@ -14,3 +14,6 @@ combinet-core.workspace = true
 anyhow.workspace = true
 log.workspace = true
 gpui-kit = "0.11"
+
+[build-dependencies]
+winresource = "0.1.34"

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo-1024.png" width="128" alt="Combinet logo"></p>
+
 # Combinet
 
 Use all your internet connections at once on Windows: Wi-Fi, Ethernet, a

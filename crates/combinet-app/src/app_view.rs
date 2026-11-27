@@ -10,6 +10,7 @@ use gpui_kit::component::{
     ActiveTheme, Icon, Sizable as _, alert::Alert, checkbox::Checkbox, h_flex, switch::Switch,
     tag::Tag, v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const REFRESH: Duration = Duration::from_secs(1);

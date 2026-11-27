@@ -26,6 +26,7 @@ fn main() {
         }
     };
 
+    let exit_engine = engine.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
@@ -63,5 +64,5 @@ fn main() {
             cx.activate(true);
         });
 
-    let _ = engine.turn_off();
+    let _ = exit_engine.turn_off();
 }

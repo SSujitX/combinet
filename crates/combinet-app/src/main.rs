@@ -10,6 +10,27 @@ use gpui_kit::*;
 
 use crate::app_view::AppView;
 
+// The component bundle only carries its own default icons; embed the extra
+// Lucide icons this app draws, and fall back to the defaults for the rest.
+gpui_kit::assets::icon_assets!(ExtraIcons, [Wifi, Smartphone, Network, Globe, RefreshCw, Plus]);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        match ExtraIcons.load(path)? {
+            Some(bytes) => Ok(Some(bytes)),
+            None => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut all = ExtraIcons.list(path)?;
+        all.extend(gpui_kit::assets::Assets.list(path)?);
+        Ok(all)
+    }
+}
+
 fn main() {
     // If anything panics, never leave Windows pointing at a dead proxy.
     let default_hook = std::panic::take_hook();
@@ -28,7 +49,7 @@ fn main() {
 
     let exit_engine = engine.clone();
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
 

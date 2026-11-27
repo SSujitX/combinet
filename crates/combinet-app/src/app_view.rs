@@ -7,13 +7,21 @@ use std::time::Duration;
 use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Snapshot, format_rate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable as _, alert::Alert, checkbox::Checkbox, h_flex, switch::Switch,
-    tag::Tag, v_flex,
+    ActiveTheme, Icon, Sizable as _, WindowExt as _,
+    alert::Alert,
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    h_flex,
+    switch::Switch,
+    tag::Tag,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const REFRESH: Duration = Duration::from_secs(1);
+const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
+const NETWORK_SETTINGS: &str = "ms-settings:network-status";
 
 pub struct AppView {
     engine: Arc<Engine>,
@@ -54,6 +62,11 @@ impl AppView {
         cx.notify();
     }
 
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.engine.rescan();
+        cx.notify();
+    }
+
     fn set_sticky(&mut self, on: bool, cx: &mut Context<Self>) {
         self.engine.set_sticky_sites(on);
         self.snapshot = self.engine.snapshot();
@@ -63,7 +76,7 @@ impl AppView {
     fn render_power(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let snap = &self.snapshot;
-        let total = snap.links.iter().filter(|l| l.present).count();
+        let total = snap.links_connected();
         let in_use = snap.links_in_use();
 
         let (title, detail) = if snap.running {
@@ -152,6 +165,7 @@ impl AppView {
             Tag::secondary().small().child("Unplugged")
         } else {
             match link.health {
+                LinkHealth::NotConnected => Tag::secondary().small().child("Not connected"),
                 LinkHealth::Online => Tag::success().small().child(match link.latency_ms {
                     Some(ms) => format!("Online · {ms} ms"),
                     None => "Online".to_string(),
@@ -161,11 +175,43 @@ impl AppView {
             }
         };
 
-        let mut detail = format!("{} · {}", link.kind.label(), link.ipv4);
-        if !link.description.is_empty() && link.description != link.name {
-            detail.push_str(" · ");
-            detail.push_str(&link.description);
-        }
+        let detail = match (link.connected, link.ipv4) {
+            (true, Some(ip)) => {
+                let mut d = format!("{} · {ip}", link.kind.label());
+                if !link.description.is_empty() && link.description != link.name {
+                    d.push_str(" · ");
+                    d.push_str(&link.description);
+                }
+                d
+            }
+            _ => match link.kind {
+                LinkKind::WiFi => "Wi-Fi · Join a network to use this adapter".to_string(),
+                LinkKind::Ethernet => "Ethernet · Plug in a cable to use this adapter".to_string(),
+                kind => format!("{} · Not connected", kind.label()),
+            },
+        };
+
+        // Connected links show their speed; an idle Wi-Fi adapter offers a way to connect.
+        let trailing: AnyElement = if link.connected {
+            v_flex()
+                .w(px(96.))
+                .items_end()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("↓ {}", format_rate(link.down_bps)))
+                .child(format!("↑ {}", format_rate(link.up_bps)))
+                .into_any_element()
+        } else if link.kind == LinkKind::WiFi {
+            Button::new(SharedString::from(format!("connect-{}", link.id)))
+                .small()
+                .outline()
+                .label("Connect…")
+                .tooltip("Open Windows Wi-Fi settings")
+                .on_click(|_, _, cx| cx.open_url(WIFI_SETTINGS))
+                .into_any_element()
+        } else {
+            div().w(px(96.)).into_any_element()
+        };
 
         let id = link.id.clone();
         h_flex()
@@ -197,15 +243,7 @@ impl AppView {
                             .child(detail),
                     ),
             )
-            .child(
-                v_flex()
-                    .w(px(96.))
-                    .items_end()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("↓ {}", format_rate(link.down_bps)))
-                    .child(format!("↑ {}", format_rate(link.up_bps))),
-            )
+            .child(trailing)
             .child(
                 Switch::new(SharedString::from(format!("use-{}", link.id)))
                     .small()
@@ -234,12 +272,12 @@ impl AppView {
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.border)
-                .child(div().font_weight(FontWeight::MEDIUM).child("No internet connections found"))
+                .child(div().font_weight(FontWeight::MEDIUM).child("No network adapters found"))
                 .child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child("Connect Wi-Fi, Ethernet, or a phone over USB tethering. They appear here automatically."),
+                        .child("Select Add connection to see how to connect Wi-Fi, Ethernet, or a phone."),
                 )
                 .into_any_element();
         }
@@ -269,7 +307,8 @@ impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let snap = &self.snapshot;
-        let present = snap.links.iter().filter(|l| l.present).count();
+        let connected = snap.links_connected();
+        let idle_wifi = snap.links.iter().any(|l| l.kind == LinkKind::WiFi && !l.connected);
         let error = (!snap.running).then(|| snap.error.clone()).flatten();
 
         v_flex()
@@ -293,22 +332,43 @@ impl Render for AppView {
             .when_some(error, |root, message| {
                 root.child(Alert::error("start-error", message).title("Combinet could not turn on"))
             })
-            .when(present == 1, |root| {
+            .when(connected <= 1, |root| {
                 root.child(Alert::info(
                     "one-link",
-                    "Only one connection is available. Connect another (a phone over USB, a second Wi-Fi adapter, or Ethernet) to combine them.",
+                    if idle_wifi {
+                        "Only one connection is online. Join a Wi-Fi network (a phone hotspot works too) or turn on USB tethering to combine them."
+                    } else {
+                        "Only one connection is online. Select Add connection to see how to add a phone, Wi-Fi, or Ethernet."
+                    },
                 ))
             })
             .child(
                 h_flex()
-                    .justify_between()
+                    .gap_2()
                     .items_center()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Connections"))
                     .child(
                         div()
+                            .flex_1()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} online", snap.links.iter().filter(|l| l.present && l.health == LinkHealth::Online).count())),
+                            .child(format!("{} online", snap.links_online())),
+                    )
+                    .child(
+                        Button::new("scan")
+                            .small()
+                            .ghost()
+                            .icon(IconName::RefreshCw)
+                            .tooltip("Scan for connections now")
+                            .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+                    )
+                    .child(
+                        Button::new("add")
+                            .small()
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label("Add connection")
+                            .on_click(|_, window, cx| open_add_dialog(window, cx)),
                     ),
             )
             .child(self.render_links(cx))
@@ -326,6 +386,97 @@ impl Render for AppView {
                     .child("Browsers and apps that follow Windows proxy settings use Combinet. Each connection to a website travels over one link, so downloads and pages that open many connections get the most speed. Games and apps that ignore proxy settings use your normal connection."),
             )
     }
+}
+
+/// Explains how to bring another internet source online. Windows owns the
+/// connections themselves; Combinet picks them up automatically once they work.
+fn open_add_dialog(window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, |dialog, _, cx| {
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        dialog
+            .title("Add an internet connection")
+            .w(px(500.))
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child("Connect it in Windows and it appears in Combinet within a few seconds."),
+                    )
+                    .child(source_option(
+                        IconName::Smartphone,
+                        "Phone over USB",
+                        "Plug your phone in with a USB cable, then turn on USB tethering. Android: Settings › Network & internet › Hotspot & tethering › USB tethering. iPhone: turn on Personal Hotspot (needs the Apple Devices app).",
+                        None,
+                        muted,
+                        border,
+                    ))
+                    .child(source_option(
+                        IconName::Wifi,
+                        "Wi-Fi network",
+                        "Join a Wi-Fi network, including a phone's hotspot. Each Wi-Fi adapter joins one network, so add a USB Wi-Fi adapter to use a second Wi-Fi network.",
+                        Some(("open-wifi", "Open Wi-Fi settings", WIFI_SETTINGS)),
+                        muted,
+                        border,
+                    ))
+                    .child(source_option(
+                        IconName::Network,
+                        "Ethernet",
+                        "Plug in a network cable, or a USB Ethernet adapter connected to another router.",
+                        Some(("open-network", "Open network settings", NETWORK_SETTINGS)),
+                        muted,
+                        border,
+                    )),
+            )
+            .footer(
+                h_flex().justify_end().child(
+                    Button::new("add-done")
+                        .primary()
+                        .label("Done")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
+    });
+}
+
+fn source_option(
+    icon: IconName,
+    title: &'static str,
+    body: &'static str,
+    action: Option<(&'static str, &'static str, &'static str)>,
+    muted: Hsla,
+    border: Hsla,
+) -> impl IntoElement {
+    h_flex()
+        .gap_3()
+        .items_start()
+        .p_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .child(Icon::new(icon).text_color(muted))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_sm().text_color(muted).child(body))
+                .when_some(action, |col, (id, label, url)| {
+                    col.child(
+                        h_flex().pt_1().child(
+                            Button::new(id)
+                                .small()
+                                .outline()
+                                .label(label)
+                                .on_click(move |_, _, cx| cx.open_url(url)),
+                        ),
+                    )
+                }),
+        )
 }
 
 fn stat(label: &'static str, value: String, muted: Hsla) -> impl IntoElement {

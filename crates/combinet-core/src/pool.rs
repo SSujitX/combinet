@@ -53,9 +53,9 @@ impl Link {
         Self {
             id: info.id.clone(),
             meta: Mutex::new(LinkMeta {
+                health: if info.connected { LinkHealth::Checking } else { LinkHealth::NotConnected },
                 info,
                 present: true,
-                health: LinkHealth::Checking,
                 latency_ms: None,
                 failures: 0,
                 down_bps: 0.0,
@@ -70,9 +70,10 @@ impl Link {
         }
     }
 
-    fn target(&self) -> (u32, std::net::Ipv4Addr) {
+    /// Interface index and source address, if the adapter can carry traffic now.
+    fn target(&self) -> Option<(u32, std::net::Ipv4Addr)> {
         let m = self.meta.lock().unwrap();
-        (m.info.index, m.info.ipv4)
+        if m.present { m.info.route() } else { None }
     }
 
     pub fn record_success(&self, latency: Option<Duration>) {
@@ -86,6 +87,9 @@ impl Link {
 
     pub fn record_failure(&self) {
         let mut m = self.meta.lock().unwrap();
+        if m.health == LinkHealth::NotConnected {
+            return;
+        }
         m.failures += 1;
         if m.failures >= FAILURES_TO_OFFLINE || m.health == LinkHealth::Checking {
             m.health = LinkHealth::Offline;
@@ -154,19 +158,18 @@ impl Pool {
             let mut m = link.meta.lock().unwrap();
             match found.iter().find(|f| f.id == link.id) {
                 Some(info) => {
-                    if m.info != *info {
-                        // Address changed (e.g. reconnected to another Wi-Fi): re-check.
-                        if m.info.ipv4 != info.ipv4 {
-                            m.health = LinkHealth::Checking;
-                            m.failures = 0;
-                        }
-                        m.info = info.clone();
-                    }
-                    if !m.present {
-                        m.present = true;
+                    if !info.connected {
+                        m.health = LinkHealth::NotConnected;
+                        m.latency_ms = None;
+                        m.failures = 0;
+                    } else if !m.present || !m.info.connected || m.info.ipv4 != info.ipv4 {
+                        // Newly connected, or joined another network: check it again.
                         m.health = LinkHealth::Checking;
+                        m.latency_ms = None;
                         m.failures = 0;
                     }
+                    m.info = info.clone();
+                    m.present = true;
                 }
                 None => {
                     m.present = false;
@@ -193,13 +196,13 @@ impl Pool {
             .read()
             .unwrap()
             .iter()
-            .filter(|l| l.meta.lock().unwrap().present)
+            .filter(|l| l.target().is_some())
             .cloned()
             .collect();
         let mut tasks = Vec::new();
         for link in links {
             tasks.push(tokio::spawn(async move {
-                let (index, ip) = link.target();
+                let Some((index, ip)) = link.target() else { return };
                 let started = Instant::now();
                 let mut ok = false;
                 for probe in PROBES {
@@ -251,6 +254,7 @@ impl Pool {
                     kind: m.info.kind,
                     ipv4: m.info.ipv4,
                     gateway: m.info.gateway,
+                    connected: m.present && m.info.connected,
                     present: m.present,
                     health: m.health,
                     latency_ms: m.latency_ms,
@@ -274,7 +278,7 @@ impl Pool {
         let links = self.links.read().unwrap();
         let usable: Vec<&Arc<Link>> = links
             .iter()
-            .filter(|l| self.is_enabled(&l.id) && l.meta.lock().unwrap().present)
+            .filter(|l| self.is_enabled(&l.id) && l.target().is_some())
             .collect();
         let rotate = self.round_robin.fetch_add(1, Ordering::Relaxed);
         let mut scored: Vec<(f64, usize, Arc<Link>)> = usable
@@ -336,7 +340,7 @@ impl Pool {
         if !v4.is_empty() {
             let mut last_err = None;
             for link in self.candidates(host) {
-                let (index, ip) = link.target();
+                let Some((index, ip)) = link.target() else { continue };
                 for dest in &v4 {
                     let started = Instant::now();
                     match connect_via(index, ip, *dest, CONNECT_TIMEOUT).await {

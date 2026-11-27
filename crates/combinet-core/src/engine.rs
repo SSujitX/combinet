@@ -135,6 +135,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Look for new or changed adapters now instead of waiting for the next scan.
+    pub fn rescan(&self) {
+        let pool = self.pool.clone();
+        self.runtime.spawn(async move {
+            let p = pool.clone();
+            let _ = tokio::task::spawn_blocking(move || p.refresh_adapters()).await;
+            pool.check_health().await;
+        });
+    }
+
     pub fn set_link_enabled(&self, id: &str, enabled: bool) {
         let disabled = self.pool.set_link_enabled(id, enabled);
         let mut s = self.settings.lock().unwrap();

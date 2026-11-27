@@ -27,7 +27,7 @@ impl LinkKind {
     }
 }
 
-/// One adapter that has an IPv4 address and a gateway.
+/// One network adapter that is, or could become, an internet source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiscoveredLink {
     /// Stable adapter id (the adapter GUID on Windows).
@@ -37,8 +37,20 @@ pub struct DiscoveredLink {
     pub name: String,
     pub description: String,
     pub kind: LinkKind,
-    pub ipv4: Ipv4Addr,
+    pub ipv4: Option<Ipv4Addr>,
     pub gateway: Option<Ipv4Addr>,
+    /// Up, with an IPv4 address and a gateway: it can carry traffic.
+    pub connected: bool,
+}
+
+impl DiscoveredLink {
+    /// Interface index and source address, when the adapter can carry traffic.
+    pub fn route(&self) -> Option<(u32, Ipv4Addr)> {
+        match (self.connected, self.ipv4) {
+            (true, Some(ip)) => Some((self.index, ip)),
+            _ => None,
+        }
+    }
 }
 
 /// Adapter descriptions that are virtual or tunnels, never a real internet source.
@@ -61,6 +73,8 @@ const VIRTUAL_MARKERS: &[&str] = &[
     "zerotier",
     "tailscale",
     "openvpn",
+    "wi-fi direct",
+    "kernel debug",
 ];
 
 const PHONE_MARKERS: &[&str] = &["remote ndis", "rndis", "apple mobile device", "iphone", "android"];
@@ -69,7 +83,7 @@ pub fn discover() -> Vec<DiscoveredLink> {
     let mut links: Vec<DiscoveredLink> = netdev::get_interfaces()
         .into_iter()
         .filter_map(|iface| {
-            if iface.is_loopback() || !iface.is_oper_up() {
+            if iface.is_loopback() {
                 return None;
             }
             let description = iface.description.clone().unwrap_or_default();
@@ -92,13 +106,13 @@ pub fn discover() -> Vec<DiscoveredLink> {
             let ipv4 = iface
                 .ipv4_addrs()
                 .into_iter()
-                .find(|ip| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified())?;
+                .find(|ip| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified());
             let gateway = iface
                 .gateway
                 .as_ref()
                 .and_then(|g| g.ipv4.iter().copied().find(|ip| !ip.is_unspecified()));
-            // An adapter without a gateway cannot reach the internet on its own.
-            gateway?;
+            // Without an address and a gateway, an adapter cannot reach the internet.
+            let connected = iface.is_oper_up() && ipv4.is_some() && gateway.is_some();
 
             let kind = if PHONE_MARKERS.iter().any(|m| haystack.contains(m)) {
                 LinkKind::PhoneUsb
@@ -114,6 +128,15 @@ pub fn discover() -> Vec<DiscoveredLink> {
                 }
             };
 
+            // List idle Wi-Fi and Ethernet adapters too, so the user can see
+            // what is available to connect. Other idle adapters are noise.
+            if !connected
+                && (!matches!(kind, LinkKind::WiFi | LinkKind::Ethernet)
+                    || haystack.contains("bluetooth"))
+            {
+                return None;
+            }
+
             Some(DiscoveredLink {
                 id: iface.name.clone(),
                 index: iface.index,
@@ -122,9 +145,11 @@ pub fn discover() -> Vec<DiscoveredLink> {
                 kind,
                 ipv4,
                 gateway,
+                connected,
             })
         })
         .collect();
-    links.sort_by(|a, b| a.name.cmp(&b.name));
+    // Connected adapters first, then by name.
+    links.sort_by(|a, b| b.connected.cmp(&a.connected).then(a.name.cmp(&b.name)));
     links
 }

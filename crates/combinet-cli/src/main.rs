@@ -47,13 +47,14 @@ fn main() -> anyhow::Result<()> {
             let health = match l.health {
                 LinkHealth::Checking => "checking".to_string(),
                 LinkHealth::Online => format!("online {}ms", l.latency_ms.unwrap_or(0)),
-                LinkHealth::Offline => "offline".to_string(),
+                LinkHealth::Offline => "no internet".to_string(),
+                LinkHealth::NotConnected => "not connected".to_string(),
             };
             println!(
                 "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {}",
                 l.name,
                 l.kind.label(),
-                l.ipv4.to_string(),
+                l.ipv4.map(|ip| ip.to_string()).unwrap_or_else(|| "-".into()),
                 health,
                 format_rate(l.down_bps),
                 format_rate(l.up_bps),

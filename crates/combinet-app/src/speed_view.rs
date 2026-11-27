@@ -27,6 +27,14 @@ const REFRESH: Duration = Duration::from_millis(400);
 /// 1 GB: the test is time-limited, so a big file keeps fast links busy.
 const DEFAULT_SIZE: usize = 2;
 
+/// OVHcloud Singapore is selected when the panel opens.
+fn default_server() -> usize {
+    SERVERS
+        .iter()
+        .position(|s| s.provider == "OVHcloud" && s.city == "Singapore")
+        .unwrap_or(0)
+}
+
 type Choices = Vec<SharedString>;
 
 /// A connected link the user can include in a test.
@@ -78,7 +86,7 @@ impl SpeedTestPanel {
         let sizes: Choices = TestSize::ALL.iter().map(|s| s.label().into()).collect();
 
         let server_select = cx.new(|cx| {
-            SelectState::new(servers.clone(), Some(IndexPath::new(0)), window, cx).searchable(true)
+            SelectState::new(servers.clone(), Some(IndexPath::new(default_server())), window, cx).searchable(true)
         });
         let size_select =
             cx.new(|cx| SelectState::new(sizes.clone(), Some(IndexPath::new(DEFAULT_SIZE)), window, cx));
@@ -135,7 +143,7 @@ impl SpeedTestPanel {
             engine,
             server_select,
             size_select,
-            server: 0,
+            server: default_server(),
             size: TestSize::ALL[DEFAULT_SIZE],
             _refresh,
             _subscriptions: subscriptions,

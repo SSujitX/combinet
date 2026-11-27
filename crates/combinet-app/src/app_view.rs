@@ -4,13 +4,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Snapshot, format_rate};
+use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, elevate, format_rate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
+    input::{Input, InputState},
     h_flex,
     switch::Switch,
     tag::Tag,
@@ -29,6 +30,8 @@ pub struct AppView {
     engine: Arc<Engine>,
     snapshot: Snapshot,
     speed_panel: Entity<SpeedTestPanel>,
+    relay_server: Entity<InputState>,
+    relay_key: Entity<InputState>,
     _refresh: Task<()>,
 }
 
@@ -36,6 +39,17 @@ impl AppView {
     pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let snapshot = engine.snapshot();
         let speed_panel = cx.new(|cx| SpeedTestPanel::new(engine.clone(), window, cx));
+        let (server, key) = engine.relay_settings();
+        let relay_server = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("relay.example.com or 203.0.113.7")
+                .default_value(server)
+        });
+        let relay_key = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("64-character key from: combinet-relay genkey")
+                .default_value(key)
+        });
         let _refresh = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
@@ -52,6 +66,8 @@ impl AppView {
             engine,
             snapshot,
             speed_panel,
+            relay_server,
+            relay_key,
             _refresh,
         }
     }
@@ -70,6 +86,70 @@ impl AppView {
         }
         self.snapshot = self.engine.snapshot();
         cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if let Err(e) = self.engine.set_mode(mode) {
+            log::error!("could not switch to {mode:?}: {e:#}");
+        }
+        self.snapshot = self.engine.snapshot();
+        cx.notify();
+    }
+
+    fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
+        match elevate::relaunch_elevated() {
+            Ok(()) => {
+                let _ = self.engine.turn_off();
+                cx.quit();
+            }
+            Err(e) => log::error!("{e:#}"),
+        }
+    }
+
+    fn open_relay_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let server = self.relay_server.clone();
+        let key = self.relay_key.clone();
+        let engine = self.engine.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let (server, key, engine) = (server.clone(), key.clone(), engine.clone());
+            dialog
+                .title("Relay server")
+                .w(px(520.))
+                .child(
+                    v_flex()
+                        .gap_3()
+                        .child(div().text_sm().text_color(muted).child(
+                            "Bonded mode sends your traffic over every link to your own relay server, \
+                             which joins it back into one connection. Run combinet-relay on a Linux VPS \
+                             (the README has a one-line setup), then enter its address and key.",
+                        ))
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Server"))
+                                .child(Input::new(&server)),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Key"))
+                                .child(Input::new(&key)),
+                        ),
+                )
+                .footer(
+                    h_flex().justify_end().gap_2().child(
+                        Button::new("relay-save").primary().label("Save").on_click(move |_, window, cx| {
+                            let s = server.read(cx).value().to_string();
+                            let k = key.read(cx).value().to_string();
+                            match engine.set_relay(&s, &k) {
+                                Ok(()) => window.close_dialog(cx),
+                                Err(e) => window.push_notification(SharedString::from(format!("{e:#}")), cx),
+                            }
+                        }),
+                    ),
+                )
+        });
     }
 
     fn set_link_enabled(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
@@ -96,14 +176,25 @@ impl AppView {
         let in_use = snap.links_in_use();
 
         let (title, detail) = if snap.running {
-            (
-                "Combined internet is on",
-                format!(
+            let detail = match (snap.mode, &snap.bond) {
+                (Mode::Bonded, Some(bond)) => format!(
+                    "Bonded through {} · {} · {} of {} links",
+                    bond.relay,
+                    if bond.connected { "connected" } else { "connecting…" },
+                    bond.links.iter().filter(|l| l.alive).count(),
+                    bond.links.len()
+                ),
+                (Mode::EveryApp, _) => format!(
+                    "Every app · using {in_use} of {total} {}",
+                    plural(total, "connection", "connections")
+                ),
+                _ => format!(
                     "Using {in_use} of {total} {} · proxy 127.0.0.1:{}",
                     plural(total, "connection", "connections"),
                     snap.port
                 ),
-            )
+            };
+            ("Combined internet is on", detail)
         } else {
             (
                 "Combined internet is off",
@@ -114,6 +205,10 @@ impl AppView {
             )
         };
 
+        let needs_admin = snap.mode.needs_admin() && !snap.elevated;
+        let needs_relay = snap.mode == Mode::Bonded && !snap.relay_configured;
+        let muted = theme.muted_foreground;
+        let (relay_server, _) = self.engine.relay_settings();
         let icon_color = if snap.running {
             theme.success
         } else {
@@ -155,12 +250,78 @@ impl AppView {
                         Switch::new("power")
                             .large()
                             .checked(snap.running)
+                            .disabled(!snap.running && (needs_admin || needs_relay))
                             .accessibility_label("Combine internet connections")
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
                                 this.set_running(*on, cx);
                             })),
                     ),
             )
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_1()
+                    .p_1()
+                    .rounded_lg()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(Mode::ALL.map(|mode| {
+                        let button = Button::new(SharedString::from(format!("mode-{mode:?}")))
+                            .flex_1()
+                            .label(mode.label());
+                        let button = if mode == snap.mode { button.primary() } else { button.ghost() };
+                        button.on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+                    })),
+            )
+            .child(div().text_xs().text_color(muted).child(mode_hint(snap.mode)))
+            .when(snap.mode == Mode::Bonded, |card| {
+                card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .child(if relay_server.is_empty() {
+                                    "No relay server set".to_string()
+                                } else {
+                                    format!("Relay: {relay_server}")
+                                }),
+                        )
+                        .child(
+                            Button::new("relay-settings")
+                                .small()
+                                .outline()
+                                .label("Relay settings…")
+                                .on_click(cx.listener(|this, _, window, cx| this.open_relay_dialog(window, cx))),
+                        ),
+                )
+            })
+            .when(needs_admin, |card| {
+                card.child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .child("This mode adds a network adapter, which needs administrator rights."),
+                        )
+                        .child(
+                            Button::new("elevate")
+                                .small()
+                                .primary()
+                                .label("Restart as administrator")
+                                .on_click(cx.listener(|this, _, _, cx| this.restart_as_admin(cx))),
+                        ),
+                )
+            })
             .when(snap.running, |card| {
                 card.child(
                     h_flex()
@@ -335,8 +496,6 @@ impl AppView {
 
         div()
             .id("links")
-            .min_h_0()
-            .overflow_y_scroll()
             .rounded_lg()
             .border_1()
             .border_color(cx.theme().border)
@@ -356,12 +515,12 @@ impl Render for AppView {
             .any(|l| l.kind == LinkKind::WiFi && !l.connected);
         let error = (!snap.running).then(|| snap.error.clone()).flatten();
 
-        v_flex()
-            .size_full()
+        let page = v_flex()
+            .w_full()
+            .max_w(px(760.))
+            .mx_auto()
             .p_5()
             .gap_4()
-            .bg(theme.background)
-            .text_color(theme.foreground)
             .child(
                 v_flex()
                     .gap_0p5()
@@ -389,15 +548,22 @@ impl Render for AppView {
             })
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap_2()
                     .items_center()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Connections"))
                     .child(
-                        div()
+                        h_flex()
                             .flex_1()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} online", snap.links_online())),
+                            .min_w(px(160.))
+                            .gap_2()
+                            .items_center()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Connections"))
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{} online", snap.links_online())),
+                            ),
                     )
                     .child(
                         Button::new("scan")
@@ -431,7 +597,6 @@ impl Render for AppView {
                     ),
             )
             .child(self.render_links(cx))
-            .child(div().flex_1())
             .child(
                 Checkbox::new("sticky")
                     .checked(snap.sticky_sites)
@@ -442,8 +607,20 @@ impl Render for AppView {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Browsers and apps that follow Windows proxy settings use Combinet. Each connection to a website travels over one link, so downloads and pages that open many connections get the most speed. Games and apps that ignore proxy settings use your normal connection."),
-            )
+                    .child(match snap.mode {
+                        Mode::Proxy => "Browsers and apps that follow Windows proxy settings use Combinet. Each connection travels over one link, so downloads and pages that open many connections get the most speed.",
+                        Mode::EveryApp => "Every app goes through Combinet. Each connection travels over one link and moves to another if that link drops. For one connection to use all links, use Bonded mode.",
+                        Mode::Bonded => "Packets from every app are spread over all links to your relay and joined back together there, so even one download uses every link. Only IPv4 is carried.",
+                    }),
+            );
+
+        div()
+            .id("page")
+            .size_full()
+            .overflow_y_scroll()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .child(page)
     }
 }
 
@@ -536,6 +713,14 @@ fn source_option(
                     )
                 }),
         )
+}
+
+fn mode_hint(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Proxy => "Browsers and apps that use Windows proxy settings. Each connection uses one link. No admin rights needed.",
+        Mode::EveryApp => "Every app on this PC, games included. Each connection uses the best link. No server needed.",
+        Mode::Bonded => "One combined internet: every app, even a single download, uses all links at once through your relay server.",
+    }
 }
 
 fn stat(label: &'static str, value: String, muted: Hsla) -> impl IntoElement {

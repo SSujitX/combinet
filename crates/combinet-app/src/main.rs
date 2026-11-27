@@ -60,10 +60,10 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(560.), px(700.)),
+                    size(px(620.), px(820.)),
                     cx,
                 ))),
-                window_min_size: Some(size(px(440.), px(520.))),
+                window_min_size: Some(size(px(400.), px(480.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Combinet".into()),
                     ..Default::default()

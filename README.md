@@ -51,7 +51,7 @@ publish a release with a zip.
 It also builds locally with the Rust GNU toolchain (no Visual Studio needed):
 
 ```powershell
-cargo build --release -p combinet-app      # targetelease\Combinet.exe
+cargo build --release -p combinet-app      # target\release\Combinet.exe
 cargo run -p combinet-cli -- --port 8899   # headless, for testing
 curl -x http://127.0.0.1:8899 https://example.com
 ```

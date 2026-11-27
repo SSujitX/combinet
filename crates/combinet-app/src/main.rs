@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_view;
+mod speed_view;
 
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use crate::app_view::AppView;
 // Lucide icons this app draws, and fall back to the defaults for the rest.
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Wifi, Smartphone, Network, Globe, RefreshCw, Plus]
+    [Wifi, Smartphone, Network, Globe, RefreshCw, Plus, Gauge]
 );
 
 struct AppAssets;

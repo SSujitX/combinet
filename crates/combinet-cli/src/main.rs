@@ -6,20 +6,38 @@
 
 use std::time::{Duration, Instant};
 
-use combinet_core::{Engine, LinkHealth, Settings, format_rate};
+use combinet_core::{Engine, LinkHealth, SERVERS, Settings, TestSize, format_mbps, format_rate};
 
 fn main() -> anyhow::Result<()> {
     let mut settings = Settings::load();
     settings.system_proxy = false;
     let mut seconds: Option<u64> = None;
+    let mut speedtest: Option<usize> = None;
+    let mut size = TestSize::Mb100;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--port" => settings.port = args.next().unwrap_or_default().parse()?,
             "--system-proxy" => settings.system_proxy = true,
             "--seconds" => seconds = Some(args.next().unwrap_or_default().parse()?),
+            "--speedtest" => speedtest = Some(args.next().unwrap_or_default().parse()?),
+            "--size" => {
+                size = match args.next().unwrap_or_default().as_str() {
+                    "10" => TestSize::Mb10,
+                    "100" => TestSize::Mb100,
+                    "1000" => TestSize::Gb1,
+                    other => anyhow::bail!("--size must be 10, 100 or 1000, not {other}"),
+                }
+            }
+            "--servers" => {
+                for (i, s) in SERVERS.iter().enumerate() {
+                    println!("{i:>2}  {}  {}", s.label(), s.url(TestSize::Gb1));
+                }
+                return Ok(());
+            }
             "-h" | "--help" => {
                 println!("combinet-cli [--port N] [--system-proxy] [--seconds N]");
+                println!("combinet-cli --servers | --speedtest N [--size 10|100|1000]");
                 return Ok(());
             }
             other => anyhow::bail!("unknown argument {other}"),
@@ -27,6 +45,43 @@ fn main() -> anyhow::Result<()> {
     }
 
     let engine = Engine::start(settings)?;
+
+    if let Some(index) = speedtest {
+        let server = *SERVERS.get(index).ok_or_else(|| anyhow::anyhow!("no server {index}"))?;
+        // Give the first health check time to finish.
+        std::thread::sleep(Duration::from_secs(4));
+        engine.start_speed_test(server, size);
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some(t) = engine.speed_test() else { continue };
+            let links: Vec<String> = t
+                .links
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{} {} ping {} {:?}",
+                        l.name,
+                        format_mbps(l.bps),
+                        l.ping_ms.map(|p| format!("{p}ms")).unwrap_or("-".into()),
+                        l.status
+                    )
+                })
+                .collect();
+            println!(
+                "{:>4.1}s  {}  total {}  [{}]",
+                t.elapsed.as_secs_f32(),
+                t.server,
+                format_mbps(t.total_bps),
+                links.join(" | ")
+            );
+            if !t.running {
+                if let Some(e) = t.error {
+                    println!("error: {e}");
+                }
+                return Ok(());
+            }
+        }
+    }
     engine.turn_on()?;
     let snap = engine.snapshot();
     println!("Combinet proxy on 127.0.0.1:{} (HTTP + SOCKS5)", snap.port);

@@ -19,6 +19,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::speed_view::SpeedTestPanel;
+
 const REFRESH: Duration = Duration::from_secs(1);
 const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
 const NETWORK_SETTINGS: &str = "ms-settings:network-status";
@@ -26,12 +28,14 @@ const NETWORK_SETTINGS: &str = "ms-settings:network-status";
 pub struct AppView {
     engine: Arc<Engine>,
     snapshot: Snapshot,
+    speed_panel: Entity<SpeedTestPanel>,
     _refresh: Task<()>,
 }
 
 impl AppView {
-    pub fn new(engine: Arc<Engine>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let snapshot = engine.snapshot();
+        let speed_panel = cx.new(|cx| SpeedTestPanel::new(engine.clone(), window, cx));
         let _refresh = cx.spawn(async move |this, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor().timer(REFRESH).await;
@@ -47,6 +51,7 @@ impl AppView {
         Self {
             engine,
             snapshot,
+            speed_panel,
             _refresh,
         }
     }
@@ -399,6 +404,20 @@ impl Render for AppView {
                             .tooltip("Scan for connections now")
                             .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
                     )
+                    .child({
+                        let panel = self.speed_panel.clone();
+                        Button::new("speed")
+                            .small()
+                            .outline()
+                            .icon(IconName::Gauge)
+                            .label("Speed test")
+                            .on_click(move |_, window, cx| {
+                                let panel = panel.clone();
+                                window.open_dialog(cx, move |dialog, _, _| {
+                                    dialog.title("Speed test").w(px(580.)).child(panel.clone())
+                                });
+                            })
+                    })
                     .child(
                         Button::new("add")
                             .small()

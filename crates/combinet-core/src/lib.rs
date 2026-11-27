@@ -12,9 +12,13 @@ mod pool;
 mod proxy;
 pub mod settings;
 pub mod snapshot;
+pub mod speedtest;
 pub mod sysproxy;
 
 pub use engine::Engine;
 pub use links::LinkKind;
 pub use settings::Settings;
+pub use speedtest::{
+    LinkSpeed, LinkTestStatus, SERVERS, SpeedServer, SpeedTestSnapshot, TestSize, format_mbps,
+};
 pub use snapshot::{LinkHealth, LinkSnapshot, Snapshot, format_bytes, format_rate};

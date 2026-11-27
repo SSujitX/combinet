@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use crate::pool::Pool;
 use crate::settings::Settings;
 use crate::snapshot::Snapshot;
+use crate::speedtest::{self, SpeedServer, SpeedTestRun, SpeedTestSnapshot, TestSize};
 use crate::{proxy, sysproxy};
 
 const HEALTH_EVERY: Duration = Duration::from_secs(3);
@@ -30,6 +31,7 @@ pub struct Engine {
     settings: Mutex<Settings>,
     running: Mutex<Option<Running>>,
     error: Mutex<Option<String>>,
+    speed_test: Mutex<Option<Arc<SpeedTestRun>>>,
 }
 
 impl Engine {
@@ -73,6 +75,7 @@ impl Engine {
             settings: Mutex::new(settings),
             running: Mutex::new(None),
             error: Mutex::new(None),
+            speed_test: Mutex::new(None),
         }))
     }
 
@@ -143,6 +146,27 @@ impl Engine {
             let _ = tokio::task::spawn_blocking(move || p.refresh_adapters()).await;
             pool.check_health().await;
         });
+    }
+
+    /// Start a download speed test over every online connection at once.
+    /// Replaces any test that is still running.
+    pub fn start_speed_test(&self, server: SpeedServer, size: TestSize) {
+        let mut slot = self.speed_test.lock().unwrap();
+        if let Some(old) = slot.take() {
+            old.cancel();
+        }
+        *slot = Some(speedtest::start(&self.runtime, server, size, self.pool.test_routes()));
+    }
+
+    pub fn stop_speed_test(&self) {
+        if let Some(run) = self.speed_test.lock().unwrap().as_ref() {
+            run.cancel();
+        }
+    }
+
+    /// The current or last speed test, if one was started.
+    pub fn speed_test(&self) -> Option<SpeedTestSnapshot> {
+        self.speed_test.lock().unwrap().as_ref().map(|r| r.snapshot())
     }
 
     pub fn set_link_enabled(&self, id: &str, enabled: bool) {

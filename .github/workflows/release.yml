@@ -1,0 +1,238 @@
+name: Release
+run-name: "Release (${{ github.event.inputs.bump || github.ref_name }})"
+
+# Operator flow (every release):
+#   Actions → Release → Run workflow → bump = current | patch | minor | major
+#
+# The version lives in one file: VERSION (X.Y.Z). scripts/version.py bumps it
+# and syncs Cargo.toml / Cargo.lock. The job:
+#   1. Computes the next X.Y.Z from VERSION + bump
+#   2. Commits VERSION + Cargo files to the branch, tags vX.Y.Z
+#   3. Builds Combinet.exe (Windows, wintun.dll built in) and combinet-relay (Linux)
+#   4. Publishes a GitHub Release with grouped notes, the assets and SHA256SUMS
+#
+# Pushing a tag vX.Y.Z yourself (with VERSION already X.Y.Z) also releases.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Bump from VERSION. Use current to ship VERSION as-is.
+        required: true
+        type: choice
+        options: [patch, minor, major, current]
+        default: patch
+      prerelease:
+        description: Mark the GitHub Release as a pre-release
+        type: boolean
+        default: false
+  push:
+    tags: ["v*.*.*"]
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  WINTUN_URL: https://www.wintun.net/builds/wintun-0.14.1.zip
+  WINTUN_SHA256: 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51
+
+jobs:
+  prepare:
+    name: Version + notes
+    # Tags pushed by this workflow must not start a second release.
+    if: github.event_name == 'workflow_dispatch' || github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve version
+        id: ver
+        env:
+          EVENT: ${{ github.event_name }}
+          BUMP: ${{ github.event.inputs.bump }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          CURRENT="$(python3 scripts/version.py show)"
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            python3 scripts/version.py bump "$BUMP"
+          fi
+          VER="$(python3 scripts/version.py show)"
+          python3 scripts/version.py check
+          TAG="v${VER}"
+          if [[ "$EVENT" == "workflow_dispatch" ]]; then
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              echo "tag ${TAG} already exists" >&2; exit 1
+            fi
+          elif [[ "$REF" != "$TAG" ]]; then
+            echo "tag $REF does not match VERSION ($TAG)" >&2; exit 1
+          fi
+          PREV="$(git describe --tags --abbrev=0 --exclude "$TAG" 2>/dev/null || true)"
+          {
+            echo "version=$VER"
+            echo "tag=$TAG"
+            echo "previous=$PREV"
+          } >> "$GITHUB_OUTPUT"
+          echo "$CURRENT -> $VER (tag $TAG, previous ${PREV:-none})"
+
+      - name: Commit and tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VER: ${{ steps.ver.outputs.version }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION Cargo.toml Cargo.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): ${TAG}"
+            git push origin "HEAD:${BRANCH}"
+          fi
+          git tag -a "$TAG" -m "Combinet ${TAG}"
+          git push origin "$TAG"
+
+      - name: Export release commit
+        id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes
+        run: |
+          python3 scripts/release_notes.py \
+            --repo "${{ github.repository }}" \
+            --tag "${{ steps.ver.outputs.tag }}" \
+            --previous "${{ steps.ver.outputs.previous }}" > release-notes.md
+          cat release-notes.md
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+
+  windows:
+    name: Build Combinet.exe
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Install Rust (MSVC)
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable-x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+
+      - name: Fetch wintun.dll
+        shell: pwsh
+        run: ./scripts/fetch-wintun.ps1 -Url $env:WINTUN_URL -Sha256 $env:WINTUN_SHA256
+
+      - name: Test
+        run: cargo test --locked -p combinet-core -p combinet-tunnel
+
+      - name: Build
+        run: cargo build --release --locked -p combinet-app -p combinet-cli
+
+      - name: Package
+        shell: pwsh
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/release/Combinet.exe "out/Combinet-v$env:VER-windows-x64.exe"
+          Copy-Item target/release/combinet-cli.exe "out/combinet-cli-v$env:VER-windows-x64.exe"
+          Get-ChildItem out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+
+  relay:
+    name: Build combinet-relay (Linux)
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Install Rust (musl, static binary)
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-relay
+
+      - name: Test
+        run: cargo test --locked -p combinet-tunnel
+
+      - name: Build
+        run: cargo build --release --locked -p combinet-relay --target x86_64-unknown-linux-musl
+
+      - name: Package
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p out
+          cp target/x86_64-unknown-linux-musl/release/combinet-relay "out/combinet-relay-v${VER}-linux-x86_64"
+          cp deploy/relay/install.sh out/install-relay.sh
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relay
+          path: out/*
+
+  publish:
+    name: Publish release
+    needs: [prepare, windows, relay]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum $(ls | grep -v -e release-notes.md -e SHA256SUMS) > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: Combinet ${{ needs.prepare.outputs.tag }}
+          body_path: dist/release-notes.md
+          prerelease: ${{ github.event.inputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/Combinet-v${{ needs.prepare.outputs.version }}-windows-x64.exe
+            dist/combinet-cli-v${{ needs.prepare.outputs.version }}-windows-x64.exe
+            dist/combinet-relay-v${{ needs.prepare.outputs.version }}-linux-x86_64
+            dist/install-relay.sh
+            dist/SHA256SUMS

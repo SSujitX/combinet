@@ -980,7 +980,7 @@ dependencies = [
 
 [[package]]
 name = "combinet-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "combinet-core",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "combinet-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "combinet-core",
@@ -999,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "combinet-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "combinet-tunnel",
@@ -1017,7 +1017,7 @@ dependencies = [
 
 [[package]]
 name = "combinet-relay"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "combinet-tunnel",
  "env_logger",
@@ -1027,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "combinet-tunnel"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.2.17",

@@ -21,11 +21,6 @@ struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        if path == app_view::LOGO {
-            return Ok(Some(std::borrow::Cow::Borrowed(include_bytes!(
-                "../../../assets/logo.png"
-            ))));
-        }
         match ExtraIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),

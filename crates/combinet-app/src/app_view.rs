@@ -20,8 +20,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const REFRESH: Duration = Duration::from_secs(1);
-/// Asset path of the app logo, served by the app's asset source.
-pub const LOGO: &str = "combinet/logo.png";
 const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
 const NETWORK_SETTINGS: &str = "ms-settings:network-status";
 
@@ -357,14 +355,7 @@ impl Render for AppView {
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(img(LOGO).size(px(44.)).flex_none())
-                    .child(
                 v_flex()
-                    .flex_1()
-                    .min_w_0()
                     .gap_0p5()
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Combinet"))
                     .child(
@@ -372,7 +363,6 @@ impl Render for AppView {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child("Use all your internet connections together. If one drops, the others keep you online."),
-                    ),
                     ),
             )
             .child(self.render_power(cx))

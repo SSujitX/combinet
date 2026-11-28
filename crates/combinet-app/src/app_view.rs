@@ -547,6 +547,22 @@ impl Render for AppView {
                                     .child("Use all your internet connections together. If one drops, the others keep you online."),
                             ),
                     )
+                    .when_some(self.engine.updater().state().new_version().map(str::to_string), |row, version| {
+                        let panel = self.settings_panel.clone();
+                        row.child(
+                            Button::new("update")
+                                .small()
+                                .primary()
+                                .icon(IconName::Download)
+                                .label(format!("Update to {version}"))
+                                .on_click(move |_, window, cx| {
+                                    let panel = panel.clone();
+                                    window.open_dialog(cx, move |dialog, _, _| {
+                                        dialog.title("Settings").w(px(540.)).child(panel.clone())
+                                    });
+                                }),
+                        )
+                    })
                     .child({
                         let panel = self.settings_panel.clone();
                         Button::new("settings")
@@ -557,7 +573,7 @@ impl Render for AppView {
                             .on_click(move |_, window, cx| {
                                 let panel = panel.clone();
                                 window.open_dialog(cx, move |dialog, _, _| {
-                                    dialog.title("Settings").w(px(520.)).child(panel.clone())
+                                    dialog.title("Settings").w(px(540.)).child(panel.clone())
                                 });
                             })
                     }),

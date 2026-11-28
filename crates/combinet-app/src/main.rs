@@ -1,5 +1,5 @@
-// Release builds are a GUI app with no console window.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// A GUI app with no console window; logs go to %APPDATA%\Combinet\combinet.log.
+#![windows_subsystem = "windows"]
 
 mod app_view;
 mod settings_view;
@@ -18,7 +18,7 @@ use crate::app_view::AppView;
 // Lucide icons this app draws, and fall back to the defaults for the rest.
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Wifi, Smartphone, Network, Globe, RefreshCw, Plus, Gauge, Settings]
+    [Wifi, Smartphone, Network, Globe, RefreshCw, Plus, Gauge, Settings, Download]
 );
 
 struct AppAssets;

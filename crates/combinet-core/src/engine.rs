@@ -57,6 +57,7 @@ pub struct Engine {
     active: Mutex<Option<Active>>,
     error: Mutex<Option<String>>,
     speed_test: Mutex<Option<Arc<SpeedTestRun>>>,
+    updater: crate::update::Updater,
 }
 
 impl Engine {
@@ -94,7 +95,9 @@ impl Engine {
             }
         });
 
+        let updater = crate::update::Updater::start(runtime.handle().clone());
         Ok(Arc::new(Self {
+            updater,
             runtime,
             pool,
             settings: Mutex::new(settings),
@@ -249,6 +252,10 @@ impl Engine {
         }
         *self.error.lock().unwrap() = None;
         if was_on { self.turn_on() } else { Ok(()) }
+    }
+
+    pub fn updater(&self) -> &crate::update::Updater {
+        &self.updater
     }
 
     pub fn settings(&self) -> Settings {

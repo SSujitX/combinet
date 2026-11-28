@@ -12,6 +12,39 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// Open a file the way Explorer would (an installer gets its UAC prompt).
+pub fn shell_open(path: &std::path::Path, params: &str) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let wide = |s: &std::ffi::OsStr| s.encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let verb = wide(std::ffi::OsStr::new("open"));
+        let file = wide(path.as_os_str());
+        let args = wide(std::ffi::OsStr::new(params));
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                args.as_ptr(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize <= 32 {
+            anyhow::bail!("Windows did not start {}", path.display());
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (path, params);
+        anyhow::bail!("only supported on Windows")
+    }
+}
+
 /// Start this program again as administrator (Windows shows a UAC prompt).
 /// Returns `Ok` once the new copy is launching; the caller should then quit.
 pub fn relaunch_elevated() -> anyhow::Result<()> {

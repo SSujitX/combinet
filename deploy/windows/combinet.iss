@@ -52,6 +52,7 @@ Name: "{autodesktop}\Combinet"; Filename: "{app}\Combinet.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\Combinet.exe"; Description: "Start Combinet"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Combinet.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 ; Removes the startup entries and scheduled tasks and restores proxy settings.

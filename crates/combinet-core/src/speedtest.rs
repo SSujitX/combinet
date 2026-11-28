@@ -364,7 +364,12 @@ async fn download(
 
 // ------------------------------------------------------------ tiny HTTP client
 
-trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
+async fn open_get(url: &str, route: Option<(u32, Ipv4Addr)>) -> io::Result<(Box<dyn Conn>, Vec<u8>, Duration)> {
+    let (conn, early, connect_time, _) = open_get_with_head(url, route).await?;
+    Ok((conn, early, connect_time))
+}
+
+pub(crate) trait Conn: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Conn for T {}
 
 struct Url {
@@ -399,7 +404,11 @@ fn parse_url(url: &str) -> io::Result<Url> {
 
 /// GET `url` over the given link, following redirects. Returns the open body
 /// stream, any body bytes already read, and the TCP connect time.
-async fn open_get(url: &str, route: Option<(u32, Ipv4Addr)>) -> io::Result<(Box<dyn Conn>, Vec<u8>, Duration)> {
+/// Also used by the updater; `head` is the response header block.
+pub(crate) async fn open_get_with_head(
+    url: &str,
+    route: Option<(u32, Ipv4Addr)>,
+) -> io::Result<(Box<dyn Conn>, Vec<u8>, Duration, String)> {
     let mut current = url.to_string();
     for _ in 0..=MAX_REDIRECTS {
         let u = parse_url(&current)?;
@@ -421,8 +430,8 @@ async fn open_get(url: &str, route: Option<(u32, Ipv4Addr)>) -> io::Result<(Box<
             Box::new(tcp)
         };
         let request = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Combinet-speedtest/0.1\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-            u.path, u.host
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Combinet/{}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            u.path, u.host, env!("CARGO_PKG_VERSION")
         );
         conn.write_all(request.as_bytes()).await?;
 
@@ -448,7 +457,7 @@ async fn open_get(url: &str, route: Option<(u32, Ipv4Addr)>) -> io::Result<(Box<
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         match status {
-            200 => return Ok((conn, buf[header_end..].to_vec(), connect_time)),
+            200 => return Ok((conn, buf[header_end..].to_vec(), connect_time, head)),
             301 | 302 | 303 | 307 | 308 => {
                 let location = head
                     .lines()

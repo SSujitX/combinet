@@ -62,7 +62,34 @@ pub fn remove_all() {
 /// Start the elevated copy through the scheduled task (no UAC prompt).
 /// Returns false if the task does not exist.
 pub fn run_admin_task() -> bool {
-    task_exists(ADMIN_TASK) && schtasks(&["/Run", "/TN", ADMIN_TASK]).is_ok()
+    task_runs_this_exe(ADMIN_TASK) && schtasks(&["/Run", "/TN", ADMIN_TASK]).is_ok()
+}
+
+/// True when the task exists and starts this very exe (not an older copy
+/// somewhere else, e.g. before Combinet was installed or moved).
+fn task_runs_this_exe(name: &str) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let exe = exe.to_string_lossy().to_lowercase();
+    let mut cmd = std::process::Command::new("schtasks");
+    cmd.args(["/Query", "/TN", name, "/XML"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let Ok(out) = cmd.output() else { return false };
+    if !out.status.success() {
+        return false;
+    }
+    // schtasks may write UTF-16 or the console code page; check both.
+    let as_utf16 = (out.stdout.len() % 2 == 0)
+        .then(|| {
+            let units: Vec<u16> = out.stdout.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            String::from_utf16_lossy(&units).to_lowercase()
+        })
+        .unwrap_or_default();
+    let as_text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    as_text.contains(&exe) || as_utf16.contains(&exe)
 }
 
 #[cfg(windows)]

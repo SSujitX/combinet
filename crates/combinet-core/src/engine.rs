@@ -15,7 +15,7 @@ use crate::snapshot::{BondLink, BondStatus, Snapshot};
 use crate::speedtest::{self, SpeedServer, SpeedTestRun, SpeedTestSnapshot, TestSize};
 use crate::{capture, elevate, proxy, sysproxy, vpn};
 
-const HEALTH_EVERY: Duration = Duration::from_secs(3);
+const HEALTH_EVERY: Duration = Duration::from_secs(2);
 const RATE_EVERY: Duration = Duration::from_secs(1);
 /// How often bonded mode re-checks which links to use.
 const BOND_PATHS_EVERY: Duration = Duration::from_secs(2);

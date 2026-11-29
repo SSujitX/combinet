@@ -263,6 +263,7 @@ where
         }
     }
     let up_link = link.clone();
+    let watched = link.clone();
     let upload = pump(client_r, up_w, move |n| {
         if let Some(l) = &up_link {
             l.tx.fetch_add(n as u64, Ordering::Relaxed);
@@ -273,7 +274,18 @@ where
             l.rx.fetch_add(n as u64, Ordering::Relaxed);
         }
     });
-    let _ = tokio::join!(upload, download);
+    let both = async {
+        let _ = tokio::join!(upload, download);
+    };
+    match watched {
+        // If the link dies, close now so the app reconnects over a working
+        // link instead of waiting on a connection that will never answer.
+        Some(l) => tokio::select! {
+            _ = both => {}
+            _ = l.closed() => {}
+        },
+        None => both.await,
+    }
 }
 
 async fn pump<R, W, F>(mut reader: R, mut writer: W, count: F) -> io::Result<()>

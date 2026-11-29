@@ -20,19 +20,26 @@ const PROBES: [SocketAddrV4; 2] = [
     SocketAddrV4::new(std::net::Ipv4Addr::new(1, 1, 1, 1), 443),
     SocketAddrV4::new(std::net::Ipv4Addr::new(8, 8, 8, 8), 443),
 ];
-const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
+/// Wait this long, at least and at most, before also trying the next link.
+const HEDGE_MIN: Duration = Duration::from_millis(400);
+const HEDGE_MAX: Duration = Duration::from_millis(2000);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 /// A link is marked offline after this many failures in a row.
 const FAILURES_TO_OFFLINE: u32 = 2;
 /// Lowest capacity assumed for a link, in bytes per second (about 2 Mbit/s).
 const MIN_WEIGHT: f64 = 250_000.0;
+/// How long a name lookup is reused.
+const DNS_TTL: Duration = Duration::from_secs(60);
+/// If Windows has not answered a lookup by then, ask over the links too.
+const DNS_HEDGE: Duration = Duration::from_millis(300);
 /// Connect times up to this count as a fully healthy link.
 const GOOD_LATENCY_MS: f64 = 250.0;
 const STICKY_TTL: Duration = Duration::from_secs(600);
 const PUBLIC_IP_EVERY: Duration = Duration::from_secs(120);
 const PUBLIC_IP_TIMEOUT: Duration = Duration::from_secs(8);
 /// Bytes received between two health checks that prove a link works.
-const CARRYING_BYTES: u64 = 16 * 1024;
+const CARRYING_BYTES: u64 = 1024;
 
 pub(crate) struct LinkMeta {
     pub info: DiscoveredLink,
@@ -60,6 +67,8 @@ pub(crate) struct Link {
     pub connections: AtomicUsize,
     pub rx: AtomicU64,
     pub tx: AtomicU64,
+    /// Bumped each time the link stops working.
+    down: tokio::sync::watch::Sender<u64>,
 }
 
 impl Link {
@@ -85,6 +94,7 @@ impl Link {
             connections: AtomicUsize::new(0),
             rx: AtomicU64::new(0),
             tx: AtomicU64::new(0),
+            down: tokio::sync::watch::Sender::new(0),
         }
     }
 
@@ -92,6 +102,24 @@ impl Link {
     fn target(&self) -> Option<(u32, std::net::Ipv4Addr)> {
         let m = self.meta.lock().unwrap();
         if m.present { m.info.route() } else { None }
+    }
+
+    /// Resolves when this link stops working: unplugged, left its network,
+    /// or lost its internet. Connections on it are then closed at once, so
+    /// apps retry over a working link instead of hanging.
+    pub async fn closed(&self) {
+        let mut down = self.down.subscribe();
+        let _ = down.changed().await;
+    }
+
+    fn mark_down(&self) {
+        self.down.send_modify(|n| *n += 1);
+    }
+
+    /// How long to wait for this link before also trying the next one.
+    fn hedge_delay(&self) -> Duration {
+        let avg = self.meta.lock().unwrap().latency_avg.unwrap_or(0.0);
+        Duration::from_millis((avg * 2.5) as u64).clamp(HEDGE_MIN, HEDGE_MAX)
     }
 
     pub fn record_success(&self, latency: Option<Duration>) {
@@ -115,8 +143,12 @@ impl Link {
         }
         m.failures += 1;
         if m.failures >= FAILURES_TO_OFFLINE || m.health == LinkHealth::Checking {
+            if m.health != LinkHealth::Offline {
+                self.mark_down();
+            }
             m.health = LinkHealth::Offline;
             m.latency_ms = None;
+            m.latency_avg = None;
         }
     }
 }
@@ -163,6 +195,8 @@ pub(crate) struct Pool {
     sticky_sites: std::sync::atomic::AtomicBool,
     sticky: Mutex<HashMap<String, (String, Instant)>>,
     round_robin: AtomicUsize,
+    /// Recent name lookups: host -> (addresses, when).
+    dns_cache: Mutex<HashMap<String, (Vec<std::net::IpAddr>, Instant)>>,
     pub direct_connections: AtomicUsize,
     /// Fall back to Windows' normal route when no link works. Must be off
     /// while a tunnel owns the default route, or traffic would loop into it.
@@ -178,6 +212,7 @@ impl Pool {
             sticky_sites: sticky_sites.into(),
             sticky: Mutex::new(HashMap::new()),
             round_robin: AtomicUsize::new(0),
+            dns_cache: Mutex::new(HashMap::new()),
             direct_connections: AtomicUsize::new(0),
             allow_direct: true.into(),
         }
@@ -226,11 +261,17 @@ impl Pool {
             match found.iter().find(|f| f.id == link.id) {
                 Some(info) => {
                     if !info.connected {
+                        if m.health != LinkHealth::NotConnected {
+                            link.mark_down();
+                        }
                         m.health = LinkHealth::NotConnected;
                         m.latency_ms = None;
                         m.failures = 0;
                     } else if !m.present || !m.info.connected || m.info.ipv4 != info.ipv4 {
                         // Newly connected, or joined another network: check it again.
+                        if m.present && m.info.connected {
+                            link.mark_down();
+                        }
                         m.health = LinkHealth::Checking;
                         m.latency_ms = None;
                         m.failures = 0;
@@ -241,6 +282,9 @@ impl Pool {
                     m.present = true;
                 }
                 None => {
+                    if m.present {
+                        link.mark_down();
+                    }
                     m.present = false;
                     m.health = LinkHealth::Offline;
                     m.latency_ms = None;
@@ -272,14 +316,15 @@ impl Pool {
         for link in links {
             tasks.push(tokio::spawn(async move {
                 let Some((index, ip)) = link.target() else { return };
+                // Both probes at once: the first to answer settles it.
                 let started = Instant::now();
-                let mut ok = false;
-                for probe in PROBES {
-                    if connect_via(index, ip, probe, PROBE_TIMEOUT).await.is_ok() {
-                        ok = true;
-                        break;
-                    }
-                }
+                let a = connect_via(index, ip, PROBES[0], PROBE_TIMEOUT);
+                let b = connect_via(index, ip, PROBES[1], PROBE_TIMEOUT);
+                tokio::pin!(a, b);
+                let ok = tokio::select! {
+                    r = &mut a => r.is_ok() || b.await.is_ok(),
+                    r = &mut b => r.is_ok() || a.await.is_ok(),
+                };
                 // A busy link can be too slow to answer the probe in time.
                 // Data arriving on it proves it still reaches the internet.
                 let rx = link.rx.load(Ordering::Relaxed);
@@ -425,6 +470,85 @@ impl Pool {
         self.allow_direct.store(on, Ordering::Relaxed);
     }
 
+    /// Addresses for `host`. Windows is asked first; if it has not answered
+    /// within a moment (it can hang for seconds when an adapter has just
+    /// died), the question also goes out over every working link.
+    async fn resolve(&self, host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        use std::net::IpAddr;
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return Ok(vec![SocketAddr::new(ip, port)]);
+        }
+        let cached = self
+            .dns_cache
+            .lock()
+            .unwrap()
+            .get(host)
+            .filter(|(_, at)| at.elapsed() < DNS_TTL)
+            .map(|(ips, _)| ips.clone());
+        let ips = match cached {
+            Some(ips) => ips,
+            None => {
+                let system = async {
+                    tokio::net::lookup_host((host, port)).await.map(|found| found.map(|a| a.ip()).collect::<Vec<IpAddr>>())
+                };
+                let own = async {
+                    tokio::time::sleep(DNS_HEDGE).await;
+                    self.lookup_over_links(host).await
+                };
+                tokio::pin!(system, own);
+                let ips = tokio::select! {
+                    found = &mut system => match found {
+                        Ok(ips) if !ips.is_empty() => ips,
+                        _ => own.await,
+                    },
+                    mine = &mut own => if mine.is_empty() { system.await? } else { mine },
+                };
+                if ips.is_empty() {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, format!("could not find {host}")));
+                }
+                let mut cache = self.dns_cache.lock().unwrap();
+                cache.retain(|_, (_, at)| at.elapsed() < DNS_TTL);
+                cache.insert(host.to_string(), (ips.clone(), Instant::now()));
+                ips
+            }
+        };
+        Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, port)).collect())
+    }
+
+    /// Ask public resolvers over every working link at once; first answer wins.
+    async fn lookup_over_links(&self, host: &str) -> Vec<std::net::IpAddr> {
+        let mut asks = tokio::task::JoinSet::new();
+        for (_guard, _link, index, ip) in self.dns_routes() {
+            for server in crate::dns::SERVERS {
+                let host = host.to_string();
+                asks.spawn(async move { crate::dns::query((index, ip), server, &host).await });
+            }
+        }
+        while let Some(done) = asks.join_next().await {
+            if let Ok(Ok(found)) = done {
+                return found.into_iter().map(std::net::IpAddr::V4).collect();
+            }
+        }
+        Vec::new()
+    }
+
+    /// Links to send a name lookup over: every working link (at most three),
+    /// leaving backup links out while others work.
+    pub fn dns_routes(&self) -> Vec<(ConnectionGuard, Arc<Link>, u32, std::net::Ipv4Addr)> {
+        let ranked = self.ranked("");
+        let any_good = ranked.iter().any(|(_, last_resort)| !last_resort);
+        ranked
+            .into_iter()
+            .filter(|(_, last_resort)| !last_resort || !any_good)
+            .filter_map(|(l, _)| {
+                let (index, ip) = l.target()?;
+                l.connections.fetch_add(1, Ordering::Relaxed);
+                Some((ConnectionGuard(Some(l.clone())), l, index, ip))
+            })
+            .take(3)
+            .collect()
+    }
+
     /// The best link for a new UDP flow, counted as one open connection
     /// until the returned guard drops.
     pub fn udp_route(&self, site: &str) -> Option<(ConnectionGuard, Arc<Link>, u32, std::net::Ipv4Addr)> {
@@ -463,6 +587,12 @@ impl Pool {
     /// link has proven to be, so a faster link gets more of the traffic. If no
     /// link is known to be healthy, every enabled link is tried anyway.
     fn candidates(&self, site: &str) -> Vec<Arc<Link>> {
+        self.ranked(site).into_iter().map(|(link, _)| link).collect()
+    }
+
+    /// Links best first, each flagged when it is a last resort (a backup
+    /// link while others work, or a link that is not online).
+    fn ranked(&self, site: &str) -> Vec<(Arc<Link>, bool)> {
         let links = self.links.read().unwrap();
         let usable: Vec<&Arc<Link>> = links
             .iter()
@@ -544,6 +674,12 @@ impl Pool {
             }
         }
         ordered
+            .into_iter()
+            .map(|l| {
+                let last_resort = held_back.contains(&l.id) || l.meta.lock().unwrap().health != LinkHealth::Online;
+                (l, last_resort)
+            })
+            .collect()
     }
 
     fn remember_site(&self, site: &str, link: &Link) {
@@ -558,7 +694,17 @@ impl Pool {
     /// Open a connection to `host:port` through the best available link,
     /// falling over to the next link if one fails.
     pub async fn dial(&self, host: &str, port: u16) -> io::Result<(TcpStream, ConnectionGuard, Option<Arc<Link>>)> {
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+        let lookup_started = Instant::now();
+        let addrs: Vec<SocketAddr> = match self.resolve(host, port).await {
+            Ok(addrs) => addrs,
+            Err(e) => {
+                log::warn!("name lookup for {host} failed after {} ms: {e}", lookup_started.elapsed().as_millis());
+                return Err(e);
+            }
+        };
+        if lookup_started.elapsed() > Duration::from_secs(1) {
+            log::warn!("name lookup for {host} took {} ms", lookup_started.elapsed().as_millis());
+        }
         let v4: Vec<SocketAddrV4> = addrs
             .iter()
             .filter_map(|a| match a {
@@ -569,34 +715,86 @@ impl Pool {
             .collect();
 
         if !v4.is_empty() {
+            // Try the best link first. If it has not connected after a short
+            // wait, start the next link as well and keep whichever connects
+            // first, so a link that just died costs a fraction of a second
+            // instead of a full timeout.
+            let ranked = self.ranked(host);
+            let mut attempts = tokio::task::JoinSet::new();
+            let mut next = 0usize;
+            let mut hedging = false;
+            let mut hedge_after = HEDGE_MIN;
             let mut last_err = None;
-            for link in self.candidates(host) {
-                let Some((index, ip)) = link.target() else { continue };
-                // Count the connection while it is still opening. Apps open
-                // many at the same moment; without this they would all pick
-                // the same link before any of them had connected.
-                link.connections.fetch_add(1, Ordering::Relaxed);
-                for dest in &v4 {
-                    let started = Instant::now();
-                    match connect_via(index, ip, *dest, CONNECT_TIMEOUT).await {
-                        Ok(stream) => {
-                            link.record_success(Some(started.elapsed()));
-                            self.remember_site(host, &link);
-                            return Ok((stream, ConnectionGuard(Some(link.clone())), Some(link)));
+            loop {
+                {
+                    while next < ranked.len() {
+                        let (link, last_resort) = &ranked[next];
+                        // A backup or offline link is tried only after a real
+                        // failure, never just because another link is slow.
+                        if hedging && *last_resort {
+                            break;
                         }
-                        // The site itself refused: another link will not help.
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
-                            link.connections.fetch_sub(1, Ordering::Relaxed);
-                            return Err(e);
-                        }
-                        Err(e) => last_err = Some(e),
+                        next += 1;
+                        let Some((index, ip)) = link.target() else { continue };
+                        hedge_after = link.hedge_delay();
+                        let link = link.clone();
+                        let dests = v4.clone();
+                        // Count the connection while it is still opening. Apps
+                        // open many at the same moment; without this they would
+                        // all pick the same link before any had connected.
+                        link.connections.fetch_add(1, Ordering::Relaxed);
+                        let reserved = ConnectionGuard(Some(link.clone()));
+                        attempts.spawn(async move {
+                            let mut failed = None;
+                            for dest in dests {
+                                let started = Instant::now();
+                                match connect_via(index, ip, dest, CONNECT_TIMEOUT).await {
+                                    Ok(stream) => return Ok((stream, reserved, link, started.elapsed())),
+                                    Err(e) => {
+                                        let refused = e.kind() == io::ErrorKind::ConnectionRefused;
+                                        failed = Some(e);
+                                        if refused {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Err((link, failed.unwrap_or_else(|| io::Error::other("no address to connect to"))))
+                        });
+                        break;
                     }
                 }
-                link.connections.fetch_sub(1, Ordering::Relaxed);
-                link.record_failure();
+                if attempts.is_empty() {
+                    break;
+                }
+                let can_hedge = next < ranked.len() && !ranked[next].1;
+                tokio::select! {
+                    joined = attempts.join_next() => match joined {
+                        Some(Ok(Ok((stream, guard, link, took)))) => {
+                            link.record_success(Some(took));
+                            self.remember_site(host, &link);
+                            return Ok((stream, guard, Some(link)));
+                        }
+                        Some(Ok(Err((link, e)))) => {
+                            // The site itself refused: another link will not help.
+                            if e.kind() == io::ErrorKind::ConnectionRefused {
+                                return Err(e);
+                            }
+                            // One site failing to connect says nothing about
+                            // the link; only the health check may call a link
+                            // dead, because that closes everything on it.
+                            let _ = link;
+                            last_err = Some(e);
+                            hedging = false;
+                        }
+                        Some(Err(_)) => hedging = false,
+                        None => break,
+                    },
+                    _ = tokio::time::sleep(hedge_after), if can_hedge => hedging = true,
+                }
             }
             if let Some(e) = last_err {
-                log::debug!("all links failed for {host}:{port}: {e}; trying direct");
+                log::warn!("no link could connect to {host}:{port} ({:?}) after {} ms: {e}", v4, lookup_started.elapsed().as_millis());
             }
         }
 

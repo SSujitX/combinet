@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use combinet_core::{Engine, LinkHealth, SERVERS, Settings, TestSize, format_mbps, format_rate};
 
 fn main() -> anyhow::Result<()> {
+    combinet_core::logging::init();
     let mut settings = Settings::load();
     settings.system_proxy = false;
     // The proxy unless --mode says otherwise; a mode saved by the app is ignored.

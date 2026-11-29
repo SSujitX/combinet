@@ -7,6 +7,7 @@
 
 mod bind;
 mod capture;
+mod dns;
 pub mod elevate;
 pub mod instance;
 pub mod logging;

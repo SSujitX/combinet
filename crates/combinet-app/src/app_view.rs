@@ -710,7 +710,7 @@ impl Render for AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(match snap.mode {
                         Mode::Proxy => "Browsers and apps that follow Windows proxy settings use Combinet. Each connection travels over one link, so downloads and pages that open many connections get the most speed.",
-                        Mode::EveryApp => "Every app goes through Combinet. Each connection travels over one link and moves to another if that link drops. For one connection to use all links, use Bonded mode.",
+                        Mode::EveryApp => "Every app goes through Combinet and all sources work together. A single download or video stream rides one source at a time and moves to another if that one drops. To make even one download use every source, use Bonded mode.",
                         Mode::Bonded => "Packets from every app are spread over all links to your relay and joined back together there, so even one download uses every link. Only IPv4 is carried.",
                     }),
             );
@@ -841,8 +841,8 @@ fn source_option(
 
 fn mode_hint(mode: Mode) -> &'static str {
     match mode {
-        Mode::Proxy => "Browsers and apps that use Windows proxy settings. Each connection uses one link. No admin rights needed.",
-        Mode::EveryApp => "Every app on this PC, games included. Each connection uses the best link. No server needed.",
+        Mode::Proxy => "Browsers and apps that use Windows proxy settings. All your internet sources are used at the same time. No admin rights needed.",
+        Mode::EveryApp => "Every app on this PC, games included. All your internet sources are used at the same time, with traffic spread across them. No server needed.",
         Mode::Bonded => "One combined internet: every app, even a single download, uses all links at once through your relay server.",
     }
 }

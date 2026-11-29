@@ -23,6 +23,11 @@ pub fn shell_open(path: &std::path::Path, params: &str) -> anyhow::Result<()> {
         let verb = wide(std::ffi::OsStr::new("open"));
         let file = wide(path.as_os_str());
         let args = wide(std::ffi::OsStr::new(params));
+        // The shell needs COM on the calling thread; harmless when it is already set up.
+        unsafe {
+            use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+            CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        }
         let result = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
@@ -59,6 +64,11 @@ pub fn relaunch_elevated() -> anyhow::Result<()> {
         let verb = wide(std::ffi::OsStr::new("runas"));
         let params = wide(std::ffi::OsStr::new(crate::startup::RELAUNCH_ARG));
         let file = wide(exe.as_os_str());
+        // The shell needs COM on the calling thread; harmless when it is already set up.
+        unsafe {
+            use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx};
+            CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+        }
         let result = unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),

@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 
 mod app_view;
+mod handover;
 mod settings_view;
 mod speed_view;
 mod tray;

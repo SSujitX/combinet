@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use combinet_core::startup::SyncResult;
 use combinet_core::update::{CURRENT_VERSION, UpdateState};
-use combinet_core::{Engine, Settings, elevate, format_bytes};
+use combinet_core::{Engine, Settings, format_bytes};
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Sizable as _,
     alert::Alert,
@@ -55,35 +55,13 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
-        let started = if combinet_core::startup::run_admin_task() {
-            Ok(())
-        } else {
-            elevate::relaunch_elevated()
-        };
-        match started {
-            Ok(()) => {
-                let _ = self.engine.turn_off();
-                cx.quit();
-            }
-            Err(e) => {
-                self.note = Some(Note::Error(format!("{e:#}")));
-                cx.notify();
-            }
-        }
+    fn restart_as_admin(&mut self, _cx: &mut Context<Self>) {
+        crate::handover::restart_as_admin(self.engine.clone());
     }
 
-    fn install_update(&mut self, cx: &mut Context<Self>) {
-        match self.engine.updater().install() {
-            Ok(()) => {
-                let _ = self.engine.turn_off();
-                cx.quit();
-            }
-            Err(e) => {
-                self.note = Some(Note::Error(format!("{e:#}")));
-                cx.notify();
-            }
-        }
+    fn install_update(&mut self, _cx: &mut Context<Self>) {
+        let updater = self.engine.updater().clone();
+        crate::handover::hand_over(self.engine.clone(), "install update", move || updater.install());
     }
 
     fn render_updates(&self, cx: &Context<Self>) -> AnyElement {

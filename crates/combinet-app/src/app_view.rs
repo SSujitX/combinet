@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, elevate, format_bytes, format_rate};
+use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, format_bytes, format_rate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, Theme, WindowExt as _,
@@ -104,19 +104,8 @@ impl AppView {
         cx.notify();
     }
 
-    fn restart_as_admin(&mut self, cx: &mut Context<Self>) {
-        let started = if combinet_core::startup::run_admin_task() {
-            Ok(())
-        } else {
-            elevate::relaunch_elevated()
-        };
-        match started {
-            Ok(()) => {
-                let _ = self.engine.turn_off();
-                cx.quit();
-            }
-            Err(e) => log::error!("{e:#}"),
-        }
+    fn restart_as_admin(&mut self, _cx: &mut Context<Self>) {
+        crate::handover::restart_as_admin(self.engine.clone());
     }
 
     fn open_relay_dialog(&self, window: &mut Window, cx: &mut Context<Self>) {

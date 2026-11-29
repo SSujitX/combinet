@@ -13,6 +13,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputState},
     h_flex,
+    spinner::Spinner,
     switch::Switch,
     tag::Tag,
     v_flex,
@@ -24,6 +25,8 @@ use crate::settings_view::SettingsPanel;
 use crate::speed_view::SpeedTestPanel;
 
 const REFRESH: Duration = Duration::from_secs(1);
+/// Shortest time the switching spinner stays up.
+const MIN_SPINNER: Duration = Duration::from_millis(450);
 /// Window width, in text units, from which the page splits into two columns.
 const WIDE_LAYOUT: f32 = 60.;
 /// Width from which each connection gets its own card.
@@ -38,7 +41,17 @@ pub struct AppView {
     settings_panel: Entity<SettingsPanel>,
     relay_server: Entity<InputState>,
     relay_key: Entity<InputState>,
+    /// A switch in progress, shown as a spinner; `None` when idle.
+    switching: Option<Switching>,
     _refresh: Task<()>,
+}
+
+/// What Combinet is in the middle of doing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switching {
+    On,
+    Off,
+    Mode,
 }
 
 impl AppView {
@@ -78,6 +91,24 @@ impl AppView {
                 }
             }
         });
+        // Debug builds only: --demo-switch shows the switching state without
+        // touching the network, to check the animation.
+        if cfg!(debug_assertions) && std::env::args().any(|a| a == "--demo-switch") {
+            cx.spawn(async move |this, cx: &mut AsyncApp| {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let _ = this.update(cx, |view, cx| {
+                    view.switch(
+                        Switching::On,
+                        |_| {
+                            std::thread::sleep(Duration::from_secs(5));
+                            Ok(())
+                        },
+                        cx,
+                    )
+                });
+            })
+            .detach();
+        }
         Self {
             engine,
             snapshot,
@@ -85,32 +116,63 @@ impl AppView {
             settings_panel,
             relay_server,
             relay_key,
+            switching: None,
             _refresh,
         }
     }
 
-    fn set_running(&mut self, on: bool, cx: &mut Context<Self>) {
-        let result = if on {
-            self.engine.turn_on()
-        } else {
-            self.engine.turn_off()
-        };
-        if let Err(e) = result {
-            log::error!(
-                "could not switch Combinet {}: {e:#}",
-                if on { "on" } else { "off" }
-            );
+    /// Run a switch off the UI thread. Setting up the network adapter takes
+    /// a few seconds; the window stays responsive and shows a spinner.
+    fn switch(
+        &mut self,
+        what: Switching,
+        work: impl FnOnce(&Engine) -> anyhow::Result<()> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.switching.is_some() {
+            return;
         }
-        self.snapshot = self.engine.snapshot();
+        self.switching = Some(what);
         cx.notify();
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx: &mut AsyncApp| {
+            let started = std::time::Instant::now();
+            let result = cx.background_executor().spawn(async move { work(&engine) }).await;
+            // Keep the spinner up long enough to be seen when the work is instant.
+            if let Some(rest) = MIN_SPINNER.checked_sub(started.elapsed()) {
+                cx.background_executor().timer(rest).await;
+            }
+            let _ = this.update(cx, |view, cx| {
+                if let Err(e) = result {
+                    log::error!("switching failed: {e:#}");
+                }
+                view.switching = None;
+                view.snapshot = view.engine.snapshot();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_running(&mut self, on: bool, cx: &mut Context<Self>) {
+        let what = if on { Switching::On } else { Switching::Off };
+        self.switch(what, move |engine| if on { engine.turn_on() } else { engine.turn_off() }, cx);
     }
 
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if let Err(e) = self.engine.set_mode(mode) {
-            log::error!("could not switch to {mode:?}: {e:#}");
+        if mode == self.snapshot.mode {
+            return;
         }
-        self.snapshot = self.engine.snapshot();
-        cx.notify();
+        if self.snapshot.running {
+            // Changing mode while on restarts the connection.
+            self.switch(Switching::Mode, move |engine| engine.set_mode(mode), cx);
+        } else {
+            if let Err(e) = self.engine.set_mode(mode) {
+                log::error!("could not switch to {mode:?}: {e:#}");
+            }
+            self.snapshot = self.engine.snapshot();
+            cx.notify();
+        }
     }
 
     fn restart_as_admin(&mut self, _cx: &mut Context<Self>) {
@@ -224,6 +286,20 @@ impl AppView {
             )
         };
 
+        let switching = self.switching;
+        let (title, detail) = match switching {
+            Some(Switching::On) => (
+                "Turning on…",
+                if snap.mode.needs_admin() {
+                    "Setting up the network adapter. This takes a few seconds.".to_string()
+                } else {
+                    "Starting the combined connection.".to_string()
+                },
+            ),
+            Some(Switching::Off) => ("Turning off…", "Putting your network settings back.".to_string()),
+            Some(Switching::Mode) => ("Switching mode…", "Restarting the combined connection.".to_string()),
+            None => (title, detail),
+        };
         let needs_admin = snap.mode.needs_admin() && !snap.elevated;
         let needs_relay = snap.mode == Mode::Bonded && !snap.relay_configured;
         let muted = theme.muted_foreground;
@@ -245,7 +321,11 @@ impl AppView {
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .child(Icon::new(IconName::Globe).large().text_color(icon_color))
+                    .child(if switching.is_some() {
+                        Spinner::new().large().color(theme.foreground).into_any_element()
+                    } else {
+                        Icon::new(IconName::Globe).large().text_color(icon_color).into_any_element()
+                    })
                     .child(
                         v_flex()
                             .flex_1()
@@ -268,8 +348,12 @@ impl AppView {
                     .child(
                         Switch::new("power")
                             .large()
-                            .checked(snap.running)
-                            .disabled(!snap.running && (needs_admin || needs_relay))
+                            .checked(match switching {
+                                Some(Switching::On) => true,
+                                Some(Switching::Off) => false,
+                                _ => snap.running,
+                            })
+                            .disabled(switching.is_some() || (!snap.running && (needs_admin || needs_relay)))
                             .accessibility_label("Combine internet connections")
                             .on_change(cx.listener(|this, on: &bool, _, cx| {
                                 this.set_running(*on, cx);
@@ -290,7 +374,7 @@ impl AppView {
                             .flex_1()
                             .label(mode.label());
                         let button = if mode == snap.mode { button.primary() } else { button.ghost() };
-                        button.on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+                        button.disabled(switching.is_some()).on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
                     })),
             )
             .child(div().text_xs().text_color(muted).child(mode_hint(snap.mode)))

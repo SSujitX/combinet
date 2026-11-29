@@ -201,11 +201,14 @@ fn main() {
                         match action {
                             tray::TrayAction::Open => instance::show_existing(),
                             tray::TrayAction::Toggle => {
-                                let result = if tray_engine.is_running() {
-                                    tray_engine.turn_off()
-                                } else {
-                                    tray_engine.turn_on()
-                                };
+                                // Off the UI thread: setting up the adapter takes seconds.
+                                let engine = tray_engine.clone();
+                                let result = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        if engine.is_running() { engine.turn_off() } else { engine.turn_on() }
+                                    })
+                                    .await;
                                 if let Err(e) = result {
                                     log::error!("tray toggle: {e:#}");
                                     instance::show_existing();

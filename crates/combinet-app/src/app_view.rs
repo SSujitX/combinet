@@ -415,15 +415,18 @@ impl AppView {
         // What this link has carried since Combinet started: the proof that
         // traffic really goes over it.
         let link_bytes = link.total_down + link.total_up;
-        let usage = (link.connected && (link_bytes > 0 || link.connections > 0)).then(|| {
-            let share = if all_bytes > 0 { link_bytes as f64 * 100.0 / all_bytes as f64 } else { 0.0 };
-            format!(
-                "{} open {} · {} down · {} up · {share:.0}% of all traffic",
+        let usage = link.connected.then(|| {
+            let mut text = format!(
+                "{} open {} · {} down · {} up",
                 link.connections,
                 plural(link.connections, "connection", "connections"),
                 format_bytes(link.total_down as f64),
                 format_bytes(link.total_up as f64),
-            )
+            );
+            if all_bytes > 0 {
+                text.push_str(&format!(" · {:.0}% of all traffic", link_bytes as f64 * 100.0 / all_bytes as f64));
+            }
+            text
         });
 
         // Stacked so nothing overlaps at any width: name and status on top,

@@ -113,7 +113,8 @@ fn main() {
     let auto_turn_on = settings.auto_turn_on && !preview;
     // Open at the size the window was left at, never larger than a sensible default allows.
     let saved_size = settings.window_size.filter(|(w, h)| *w >= 400. && *h >= 480.);
-    let start_minimized = from_startup && settings.start_minimized;
+    // --hidden (preview only) starts with the window hidden, like a start with Windows.
+    let start_minimized = (from_startup && settings.start_minimized) || (preview && args.iter().any(|a| a == "--hidden"));
     let engine: Arc<Engine> = match Engine::start(settings) {
         Ok(engine) => engine,
         Err(e) => {
@@ -135,18 +136,12 @@ fn main() {
             gpui_kit::init(cx);
             log::info!("opening window (hidden={start_minimized})");
 
+            let window_size = match preview_size.or(saved_size) {
+                Some((w, h)) => size(px(w), px(h)),
+                None => size(px(620.), px(820.)),
+            };
             let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    match preview_size {
-                        Some((w, h)) => size(px(w), px(h)),
-                        None => match saved_size {
-                            Some((w, h)) => size(px(w), px(h)),
-                            None => size(px(620.), px(820.)),
-                        },
-                    },
-                    cx,
-                ))),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
                 window_min_size: Some(size(px(400.), px(480.))),
                 show: !start_minimized,
                 focus: !start_minimized,
@@ -160,6 +155,12 @@ fn main() {
             let view_engine = engine.clone();
             let close_engine = engine.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
+                // A window created hidden gets Windows' own default size, which
+                // is most of the screen. Give it Combinet's size before it is
+                // ever shown from the tray.
+                if start_minimized {
+                    window.resize(window_size);
+                }
                 // The close button hides to the tray unless that is turned off.
                 window.on_window_should_close(cx, move |_, _| {
                     if !preview {

@@ -61,7 +61,11 @@ fn main() {
     // Debug builds only: open a second, inert window beside a running Combinet
     // to look at the UI. It never takes over the network.
     let preview = cfg!(debug_assertions) && args.iter().any(|a| a == "--preview");
-    let preview_wide = preview && args.iter().any(|a| a == "--wide");
+    // --size=WIDTHxHEIGHT sets the preview window's size.
+    let preview_size = args.iter().filter(|_| preview).find_map(|a| {
+        let (w, h) = a.strip_prefix("--size=")?.split_once('x')?;
+        Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+    });
     log::info!(
         "starting {} elevated={} args={:?}",
         env!("CARGO_PKG_VERSION"),
@@ -131,7 +135,10 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    if preview_wide { size(px(1500.), px(820.)) } else { size(px(620.), px(820.)) },
+                    match preview_size {
+                        Some((w, h)) => size(px(w), px(h)),
+                        None => size(px(620.), px(820.)),
+                    },
                     cx,
                 ))),
                 window_min_size: Some(size(px(400.), px(480.))),

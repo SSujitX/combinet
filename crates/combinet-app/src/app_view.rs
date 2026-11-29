@@ -7,7 +7,7 @@ use std::time::Duration;
 use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, elevate, format_bytes, format_rate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt as _,
+    ActiveTheme, Disableable as _, Icon, Sizable as _, Theme, WindowExt as _,
     alert::Alert,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
@@ -24,8 +24,10 @@ use crate::settings_view::SettingsPanel;
 use crate::speed_view::SpeedTestPanel;
 
 const REFRESH: Duration = Duration::from_secs(1);
-/// Window width from which the page splits into two columns.
-const WIDE_LAYOUT: f32 = 1000.;
+/// Window width, in text units, from which the page splits into two columns.
+const WIDE_LAYOUT: f32 = 60.;
+/// Width from which each connection gets its own card.
+const CARD_LAYOUT: f32 = 100.;
 const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
 const NETWORK_SETTINGS: &str = "ms-settings:network-status";
 
@@ -121,12 +123,12 @@ impl AppView {
         let server = self.relay_server.clone();
         let key = self.relay_key.clone();
         let engine = self.engine.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let muted = cx.theme().muted_foreground;
             let (server, key, engine) = (server.clone(), key.clone(), engine.clone());
             dialog
                 .title("Relay server")
-                .w(px(520.))
+                .w(dialog_width(window, 32.5))
                 .child(
                     v_flex()
                         .gap_3()
@@ -180,7 +182,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn render_power(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_power(&self, wide: bool, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let snap = &self.snapshot;
         let total = snap.links_connected();
@@ -333,10 +335,12 @@ impl AppView {
                         ),
                 )
             })
-            .when(snap.running, |card| {
+            .when(snap.running && !wide, |card| {
                 card.child(
                     h_flex()
-                        .gap_4()
+                        .flex_wrap()
+                        .gap_x_4()
+                        .gap_y_1()
                         .text_sm()
                         .child(stat(
                             "Download",
@@ -357,7 +361,7 @@ impl AppView {
             })
     }
 
-    fn render_link(&self, link: &LinkSnapshot, last: bool, all_bytes: u64, cx: &Context<Self>) -> impl IntoElement {
+    fn render_link(&self, link: &LinkSnapshot, last: bool, card: bool, all_bytes: u64, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let icon = match link.kind {
             LinkKind::WiFi => IconName::Wifi,
@@ -416,7 +420,7 @@ impl AppView {
         // Connected links show their speed; an idle Wi-Fi adapter offers a way to connect.
         let trailing: AnyElement = if link.connected {
             v_flex()
-                .w(px(96.))
+                .w(rems(6.))
                 .items_end()
                 .text_xs()
                 .text_color(theme.muted_foreground)
@@ -432,7 +436,7 @@ impl AppView {
                 .on_click(|_, _, cx| cx.open_url(WIFI_SETTINGS))
                 .into_any_element()
         } else {
-            div().w(px(96.)).into_any_element()
+            div().w(rems(6.)).into_any_element()
         };
 
         let id = link.id.clone();
@@ -442,7 +446,10 @@ impl AppView {
             .px_4()
             .py_3()
             .items_center()
-            .when(!last, |row| row.border_b_1().border_color(theme.border))
+            .when(card, |row| {
+                row.flex_1().min_w(rems(26.)).rounded_lg().border_1().border_color(theme.border)
+            })
+            .when(!card && !last, |row| row.border_b_1().border_color(theme.border))
             .when(!link.enabled, |row| row.opacity(0.55))
             .child(Icon::new(icon).text_color(theme.muted_foreground))
             .child(
@@ -490,7 +497,7 @@ impl AppView {
             )
     }
 
-    fn render_links(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_links(&self, cards: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         if self.snapshot.links.is_empty() {
             return v_flex()
@@ -520,9 +527,13 @@ impl AppView {
             .links
             .iter()
             .enumerate()
-            .map(|(i, link)| self.render_link(link, i == last, all_bytes, cx).into_any_element())
+            .map(|(i, link)| self.render_link(link, i == last, cards, all_bytes, cx).into_any_element())
             .collect();
 
+        if cards {
+            // Very wide: one card per connection, side by side.
+            return h_flex().w_full().flex_wrap().items_start().gap_4().children(rows).into_any_element();
+        }
         div()
             .id("links")
             .rounded_lg()
@@ -535,8 +546,21 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Wide windows get two columns instead of a narrow strip.
-        let wide = window.viewport_size().width >= px(WIDE_LAYOUT);
+        // Big windows get bigger text, so the page follows the display
+        // instead of sitting small in the middle of it.
+        let viewport = window.viewport_size();
+        let font = font_size_for(viewport);
+        if cx.theme().font_size != font {
+            cx.defer(move |cx| {
+                Theme::global_mut(cx).font_size = font;
+                cx.refresh_windows();
+            });
+        }
+        // Layout follows the width measured in text units, so it holds at
+        // any resolution and scaling.
+        let columns = viewport.width / font;
+        let wide = columns >= WIDE_LAYOUT;
+        let cards = columns >= CARD_LAYOUT;
         let theme = cx.theme();
         let snap = &self.snapshot;
         let connected = snap.links_connected();
@@ -572,8 +596,8 @@ impl Render for AppView {
                                 .label(format!("Update to {version}"))
                                 .on_click(move |_, window, cx| {
                                     let panel = panel.clone();
-                                    window.open_dialog(cx, move |dialog, _, _| {
-                                        dialog.title("Settings").w(px(540.)).child(panel.clone())
+                                    window.open_dialog(cx, move |dialog, window, _| {
+                                        dialog.title("Settings").w(dialog_width(window, 34.)).child(panel.clone())
                                     });
                                 }),
                         )
@@ -587,14 +611,14 @@ impl Render for AppView {
                             .label("Settings")
                             .on_click(move |_, window, cx| {
                                 let panel = panel.clone();
-                                window.open_dialog(cx, move |dialog, _, _| {
-                                    dialog.title("Settings").w(px(540.)).child(panel.clone())
+                                window.open_dialog(cx, move |dialog, window, _| {
+                                    dialog.title("Settings").w(dialog_width(window, 34.)).child(panel.clone())
                                 });
                             })
                     });
         let power_col = v_flex()
             .gap_4()
-            .child(self.render_power(cx))
+            .child(self.render_power(wide, cx))
             .when_some(error, |root, message| {
                 root.child(Alert::error("start-error", message).title("Combinet could not turn on"))
             })
@@ -610,6 +634,24 @@ impl Render for AppView {
             });
         let links_col = v_flex()
             .gap_4()
+            .when(wide, |col| {
+                let muted = theme.muted_foreground;
+                let border = theme.border;
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .gap_4()
+                        .child(tile("Download", format_rate(snap.down_bps), muted, border))
+                        .child(tile("Upload", format_rate(snap.up_bps), muted, border))
+                        .child(tile("Open connections", snap.connections.to_string(), muted, border))
+                        .child(tile(
+                            "Connections in use",
+                            format!("{} of {}", if snap.running { snap.links_in_use() } else { 0 }, connected),
+                            muted,
+                            border,
+                        )),
+                )
+            })
             .child(
                 h_flex()
                     .flex_wrap()
@@ -618,7 +660,7 @@ impl Render for AppView {
                     .child(
                         h_flex()
                             .flex_1()
-                            .min_w(px(160.))
+                            .min_w(rems(10.))
                             .gap_2()
                             .items_center()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Connections"))
@@ -646,8 +688,8 @@ impl Render for AppView {
                             .label("Speed test")
                             .on_click(move |_, window, cx| {
                                 let panel = panel.clone();
-                                window.open_dialog(cx, move |dialog, _, _| {
-                                    dialog.title("Speed test").w(px(580.)).child(panel.clone())
+                                window.open_dialog(cx, move |dialog, window, _| {
+                                    dialog.title("Speed test").w(dialog_width(window, 36.)).child(panel.clone())
                                 });
                             })
                     })
@@ -660,7 +702,7 @@ impl Render for AppView {
                             .on_click(|_, window, cx| open_add_dialog(window, cx)),
                     ),
             )
-            .child(self.render_links(cx))
+            .child(self.render_links(cards, cx))
             .child(
                 Checkbox::new("sticky")
                     .checked(snap.sticky_sites)
@@ -680,20 +722,24 @@ impl Render for AppView {
 
         let body = if wide {
             h_flex()
+                .w_full()
                 .items_start()
                 .gap_6()
-                .child(power_col.flex_1().min_w_0())
+                .child(power_col.flex_none().w(relative(0.38)).min_w(rems(24.)).max_w(rems(46.)))
                 .child(links_col.flex_1().min_w_0())
         } else {
             v_flex().gap_4().child(power_col).child(links_col)
         };
         let page = v_flex()
             .w_full()
-            .max_w(px(if wide { 1360. } else { 760. }))
-            .mx_auto()
-            .p_5()
-            .when(wide, |page| page.p_8())
             .gap_4()
+            .map(|page| {
+                if wide {
+                    page.px_8().py_6().gap_5()
+                } else {
+                    page.max_w(rems(47.5)).mx_auto().p_5()
+                }
+            })
             .child(header)
             .child(body);
 
@@ -710,12 +756,12 @@ impl Render for AppView {
 /// Explains how to bring another internet source online. Windows owns the
 /// connections themselves; Combinet picks them up automatically once they work.
 fn open_add_dialog(window: &mut Window, cx: &mut App) {
-    window.open_dialog(cx, |dialog, _, cx| {
+    window.open_dialog(cx, |dialog, window, cx| {
         let muted = cx.theme().muted_foreground;
         let border = cx.theme().border;
         dialog
             .title("Add an internet connection")
-            .w(px(500.))
+            .w(dialog_width(window, 31.))
             .child(
                 v_flex()
                     .gap_3()
@@ -804,6 +850,31 @@ fn mode_hint(mode: Mode) -> &'static str {
         Mode::EveryApp => "Every app on this PC, games included. Each connection uses the best link. No server needed.",
         Mode::Bonded => "One combined internet: every app, even a single download, uses all links at once through your relay server.",
     }
+}
+
+/// Text size for a window: 16px up to 1600x820, growing with the window to
+/// 26px on the largest displays.
+fn font_size_for(viewport: Size<Pixels>) -> Pixels {
+    let scale = (viewport.width / px(1600.)).min(viewport.height / px(820.)).clamp(1.0, 1.6);
+    px((16. * scale).round())
+}
+
+/// A dialog width in text units that never exceeds the window.
+fn dialog_width(window: &Window, width_rems: f32) -> Pixels {
+    (window.rem_size() * width_rems).min(window.viewport_size().width - px(32.))
+}
+
+fn tile(label: &'static str, value: String, muted: Hsla, border: Hsla) -> impl IntoElement {
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .child(div().text_xs().text_color(muted).truncate().child(label))
+        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(value))
 }
 
 fn stat(label: &'static str, value: String, muted: Hsla) -> impl IntoElement {

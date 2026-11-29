@@ -238,7 +238,7 @@ impl SpeedTestPanel {
                     )
                     .child(
                         div()
-                            .w(px(150.))
+                            .w(rems(9.5))
                             .flex()
                             .justify_end()
                             .truncate()
@@ -316,7 +316,7 @@ impl Render for SpeedTestPanel {
                         ),
                     )
                     .child(
-                        div().w(px(104.)).child(
+                        div().w(rems(6.5)).child(
                             Select::new(&self.size_select)
                                 .accessibility_label("Test file size")
                                 .disabled(running),

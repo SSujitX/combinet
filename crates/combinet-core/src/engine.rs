@@ -73,7 +73,7 @@ impl Engine {
             .enable_all()
             .build()
             .context("could not start the network runtime")?;
-        let pool = Arc::new(Pool::new(settings.disabled_links.clone(), settings.sticky_sites));
+        let pool = Arc::new(Pool::new(settings.disabled_links.clone(), settings.link_priority.clone(), settings.sticky_sites));
         pool.refresh_adapters();
 
         let monitor_pool = pool.clone();
@@ -329,6 +329,14 @@ impl Engine {
         let disabled = self.pool.set_link_enabled(id, enabled);
         let mut s = self.settings.lock().unwrap();
         s.disabled_links = disabled;
+        s.save();
+    }
+
+    /// Main carries most traffic; Backup is used only when nothing else works.
+    pub fn set_link_priority(&self, id: &str, priority: crate::settings::Priority) {
+        let priorities = self.pool.set_link_priority(id, priority);
+        let mut s = self.settings.lock().unwrap();
+        s.link_priority = priorities;
         s.save();
     }
 

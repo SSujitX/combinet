@@ -12,6 +12,7 @@ use tokio::net::TcpStream;
 
 use crate::bind::connect_via;
 use crate::links::{DiscoveredLink, discover};
+use crate::settings::Priority;
 use crate::snapshot::{LinkHealth, LinkSnapshot};
 
 /// Probe targets for health checks (two providers, so one outage is not a link failure).
@@ -158,6 +159,7 @@ impl Drop for ConnectionGuard {
 pub(crate) struct Pool {
     links: RwLock<Vec<Arc<Link>>>,
     disabled: RwLock<Vec<String>>,
+    priorities: RwLock<HashMap<String, Priority>>,
     sticky_sites: std::sync::atomic::AtomicBool,
     sticky: Mutex<HashMap<String, (String, Instant)>>,
     round_robin: AtomicUsize,
@@ -168,10 +170,11 @@ pub(crate) struct Pool {
 }
 
 impl Pool {
-    pub fn new(disabled: Vec<String>, sticky_sites: bool) -> Self {
+    pub fn new(disabled: Vec<String>, priorities: HashMap<String, Priority>, sticky_sites: bool) -> Self {
         Self {
             links: RwLock::new(Vec::new()),
             disabled: RwLock::new(disabled),
+            priorities: RwLock::new(priorities),
             sticky_sites: sticky_sites.into(),
             sticky: Mutex::new(HashMap::new()),
             round_robin: AtomicUsize::new(0),
@@ -187,6 +190,20 @@ impl Pool {
             disabled.push(id.to_string());
         }
         disabled.clone()
+    }
+
+    pub fn set_link_priority(&self, id: &str, priority: Priority) -> HashMap<String, Priority> {
+        let mut priorities = self.priorities.write().unwrap();
+        if priority == Priority::Normal {
+            priorities.remove(id);
+        } else {
+            priorities.insert(id.to_string(), priority);
+        }
+        priorities.clone()
+    }
+
+    fn priority(&self, id: &str) -> Priority {
+        self.priorities.read().unwrap().get(id).copied().unwrap_or_default()
     }
 
     pub fn set_sticky_sites(&self, on: bool) {
@@ -370,6 +387,7 @@ impl Pool {
                     health: m.health,
                     latency_ms: m.latency_ms,
                     enabled: self.is_enabled(&l.id),
+                    priority: self.priority(&l.id),
                     down_bps: m.down_bps,
                     up_bps: m.up_bps,
                     connections: l.connections.load(Ordering::Relaxed),
@@ -451,22 +469,57 @@ impl Pool {
             .filter(|l| self.is_enabled(&l.id) && l.target().is_some())
             .collect();
         let rotate = self.round_robin.fetch_add(1, Ordering::Relaxed);
+        // Proven speed of each link, with slow answers counted against it so
+        // connections do not stall on a poor link.
+        let speeds: Vec<f64> = usable
+            .iter()
+            .map(|l| {
+                let m = l.meta.lock().unwrap();
+                let quality = m.latency_avg.map_or(1.0, |avg| (GOOD_LATENCY_MS / avg).clamp(0.1, 1.0));
+                m.peak_bps.max(MIN_WEIGHT) * quality
+            })
+            .collect();
+        let fastest = speeds.iter().copied().fold(MIN_WEIGHT * 0.1, f64::max);
+        let priorities: Vec<Priority> = usable.iter().map(|l| self.priority(&l.id)).collect();
+        // Backup links carry traffic only while no other link is online.
+        let others_online = usable.iter().zip(&priorities).any(|(l, p)| {
+            *p != Priority::Backup && l.meta.lock().unwrap().health == LinkHealth::Online
+        });
+        let main_online = usable.iter().zip(&priorities).any(|(l, p)| {
+            *p == Priority::Main && l.meta.lock().unwrap().health == LinkHealth::Online
+        });
+        let held_back: Vec<String> = usable
+            .iter()
+            .zip(&priorities)
+            .filter(|(_, p)| others_online && **p == Priority::Backup)
+            .map(|(l, _)| l.id.clone())
+            .collect();
         let mut scored: Vec<(f64, usize, Arc<Link>)> = usable
             .iter()
             .enumerate()
             .map(|(i, l)| {
                 let m = l.meta.lock().unwrap();
-                // A link that answers slowly is a poor link: give it a
-                // smaller share so connections do not stall on it.
-                let quality = m.latency_avg.map_or(1.0, |avg| (GOOD_LATENCY_MS / avg).clamp(0.1, 1.0));
-                let weight = m.peak_bps.max(MIN_WEIGHT) * quality;
+                // Speed relative to the fastest link, never below a quarter.
+                let weight = if main_online {
+                    // The user picked a main link: split by that choice alone,
+                    // about three new connections on Main for each one elsewhere.
+                    priorities[i].share()
+                } else {
+                    (speeds[i] / fastest).max(0.25)
+                };
                 let conns = l.connections.load(Ordering::Relaxed) as f64;
                 // A link that is busy right now takes fewer new connections,
                 // so a download on one link pushes other traffic to the rest.
-                let busy = ((m.down_bps + m.up_bps) / weight).min(1.0);
-                let mut score = (conns + 1.0) / weight * (1.0 + 2.0 * busy);
+                let busy = ((m.down_bps + m.up_bps) / m.peak_bps.max(MIN_WEIGHT)).min(1.0);
+                // A main link running at full speed hands the overflow to the
+                // others even more readily.
+                let spill = if main_online { 4.0 } else { 2.0 };
+                let mut score = (conns + 1.0) / weight * (1.0 + spill * busy);
+                if held_back.contains(&l.id) {
+                    score += 1e9; // only when the others fail
+                }
                 if m.health != LinkHealth::Online {
-                    score += 1e6; // only as a last resort
+                    score += 1e12; // only as a last resort
                 }
                 let order = (i + usable.len() - rotate % usable.len().max(1)) % usable.len().max(1);
                 (score, order, Arc::clone(l))
@@ -480,7 +533,9 @@ impl Pool {
             sticky.retain(|_, (_, at)| at.elapsed() < STICKY_TTL);
             if let Some((id, at)) = sticky.get_mut(site) {
                 if let Some(pos) = ordered.iter().position(|l| {
-                    l.id == *id && l.meta.lock().unwrap().health == LinkHealth::Online
+                    l.id == *id
+                        && !held_back.contains(&l.id)
+                        && l.meta.lock().unwrap().health == LinkHealth::Online
                 }) {
                     *at = Instant::now();
                     let link = ordered.remove(pos);
@@ -517,20 +572,27 @@ impl Pool {
             let mut last_err = None;
             for link in self.candidates(host) {
                 let Some((index, ip)) = link.target() else { continue };
+                // Count the connection while it is still opening. Apps open
+                // many at the same moment; without this they would all pick
+                // the same link before any of them had connected.
+                link.connections.fetch_add(1, Ordering::Relaxed);
                 for dest in &v4 {
                     let started = Instant::now();
                     match connect_via(index, ip, *dest, CONNECT_TIMEOUT).await {
                         Ok(stream) => {
                             link.record_success(Some(started.elapsed()));
-                            link.connections.fetch_add(1, Ordering::Relaxed);
                             self.remember_site(host, &link);
                             return Ok((stream, ConnectionGuard(Some(link.clone())), Some(link)));
                         }
                         // The site itself refused: another link will not help.
-                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Err(e),
+                        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                            link.connections.fetch_sub(1, Ordering::Relaxed);
+                            return Err(e);
+                        }
                         Err(e) => last_err = Some(e),
                     }
                 }
+                link.connections.fetch_sub(1, Ordering::Relaxed);
                 link.record_failure();
             }
             if let Some(e) = last_err {

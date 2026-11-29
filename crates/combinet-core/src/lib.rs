@@ -25,7 +25,7 @@ mod vpn;
 
 pub use engine::Engine;
 pub use links::LinkKind;
-pub use settings::{Mode, Settings};
+pub use settings::{Mode, Priority, Settings};
 pub use speedtest::{
     LinkSpeed, LinkTestStatus, SERVERS, SpeedServer, SpeedTestSnapshot, TestSize, format_mbps,
 };

@@ -14,6 +14,8 @@ fn main() -> anyhow::Result<()> {
     // The proxy unless --mode says otherwise; a mode saved by the app is ignored.
     settings.mode = combinet_core::Mode::Proxy;
     let mut seconds: Option<u64> = None;
+    let mut main_link: Option<String> = None;
+    let mut backup_link: Option<String> = None;
     let mut speedtest: Option<usize> = None;
     let mut size = TestSize::Mb100;
     let mut args = std::env::args().skip(1);
@@ -21,6 +23,8 @@ fn main() -> anyhow::Result<()> {
         match arg.as_str() {
             "--port" => settings.port = args.next().unwrap_or_default().parse()?,
             "--system-proxy" => settings.system_proxy = true,
+            "--main" => main_link = Some(args.next().unwrap_or_default().to_lowercase()),
+            "--backup" => backup_link = Some(args.next().unwrap_or_default().to_lowercase()),
             "--mode" => {
                 settings.mode = match args.next().unwrap_or_default().as_str() {
                     "proxy" => combinet_core::Mode::Proxy,
@@ -91,6 +95,16 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
+    // --main NAME / --backup NAME: set a link's priority by adapter or Wi-Fi name.
+    for (wanted, priority) in [(main_link, combinet_core::Priority::Main), (backup_link, combinet_core::Priority::Backup)] {
+        let Some(wanted) = wanted else { continue };
+        for l in engine.snapshot().links {
+            let names = format!("{} {}", l.name, l.ssid.clone().unwrap_or_default()).to_lowercase();
+            if names.contains(&wanted) {
+                engine.set_link_priority(&l.id, priority);
+            }
+        }
+    }
     engine.turn_on()?;
     let snap = engine.snapshot();
     match snap.mode {
@@ -122,8 +136,9 @@ fn main() -> anyhow::Result<()> {
                 _ => l.name.clone(),
             };
             println!(
-                "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {:<4} total {} down / {} up  internet IP {}{}",
+                "   {:<28} {:<7} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {:<4} total {} down / {} up  internet IP {}{}",
                 name,
+                l.priority.label(),
                 l.kind.label(),
                 l.ipv4.map(|ip| ip.to_string()).unwrap_or_else(|| "-".into()),
                 health,

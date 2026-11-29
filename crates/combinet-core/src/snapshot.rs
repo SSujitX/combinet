@@ -36,6 +36,8 @@ pub struct LinkSnapshot {
     pub latency_ms: Option<u32>,
     /// The user has this link switched on.
     pub enabled: bool,
+    /// How much traffic the user wants on this link.
+    pub priority: crate::settings::Priority,
     /// Bytes per second.
     pub down_bps: f64,
     pub up_bps: f64,

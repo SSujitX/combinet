@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, format_bytes, format_rate};
+use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Priority, Snapshot, format_bytes, format_rate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, Theme, WindowExt as _,
@@ -158,6 +158,14 @@ impl AppView {
         self.engine.set_link_enabled(id, enabled);
         self.snapshot = self.engine.snapshot();
         cx.notify();
+    }
+
+    fn cycle_priority(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(link) = self.snapshot.links.iter().find(|l| l.id == id) {
+            self.engine.set_link_priority(id, link.priority.next());
+            self.snapshot = self.engine.snapshot();
+            cx.notify();
+        }
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
@@ -476,6 +484,23 @@ impl AppView {
                     }),
             )
             .child(trailing)
+            .when(link.connected, |row| {
+                let id = link.id.clone();
+                let button = Button::new(SharedString::from(format!("priority-{}", link.id)))
+                    .small()
+                    .label(link.priority.label())
+                    .tooltip(match link.priority {
+                        Priority::Main => "Main: carries most of the traffic. Click for Backup.",
+                        Priority::Normal => "Normal: shares traffic by speed. Click for Main.",
+                        Priority::Backup => "Backup: used only when the others fail, to save its data. Click for Normal.",
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.cycle_priority(&id, cx)));
+                row.child(match link.priority {
+                    Priority::Main => button.primary(),
+                    Priority::Normal => button.outline(),
+                    Priority::Backup => button.ghost(),
+                })
+            })
             .child(
                 Switch::new(SharedString::from(format!("use-{}", link.id)))
                     .small()

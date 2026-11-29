@@ -33,6 +33,45 @@ impl Mode {
     }
 }
 
+/// How much of the traffic one connection should carry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Priority {
+    /// Carries most of the traffic.
+    Main,
+    /// Shares traffic by speed.
+    #[default]
+    Normal,
+    /// Used only while no other connection works, to save its data.
+    Backup,
+}
+
+impl Priority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Priority::Main => "Main",
+            Priority::Normal => "Normal",
+            Priority::Backup => "Backup",
+        }
+    }
+
+    /// The next choice, for a button that cycles through them.
+    pub fn next(self) -> Self {
+        match self {
+            Priority::Normal => Priority::Main,
+            Priority::Main => Priority::Backup,
+            Priority::Backup => Priority::Normal,
+        }
+    }
+
+    /// Share of new connections relative to a Normal link.
+    pub(crate) fn share(self) -> f64 {
+        match self {
+            Priority::Main => 3.0,
+            Priority::Normal | Priority::Backup => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -40,6 +79,8 @@ pub struct Settings {
     pub port: u16,
     /// Adapter ids the user switched off.
     pub disabled_links: Vec<String>,
+    /// Adapter ids the user gave a priority other than Normal.
+    pub link_priority: std::collections::HashMap<String, Priority>,
     /// Keep each website on one connection for a while (safer for logins).
     pub sticky_sites: bool,
     /// Point Windows proxy settings at Combinet while it is on.
@@ -66,6 +107,7 @@ impl Default for Settings {
         Self {
             port: DEFAULT_PORT,
             disabled_links: Vec::new(),
+            link_priority: Default::default(),
             sticky_sites: false,
             system_proxy: true,
             mode: Mode::default(),

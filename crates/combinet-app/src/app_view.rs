@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, elevate, format_rate};
+use combinet_core::{Engine, LinkHealth, LinkKind, LinkSnapshot, Mode, Snapshot, elevate, format_bytes, format_rate};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Disableable as _, Icon, Sizable as _, WindowExt as _,
@@ -24,6 +24,8 @@ use crate::settings_view::SettingsPanel;
 use crate::speed_view::SpeedTestPanel;
 
 const REFRESH: Duration = Duration::from_secs(1);
+/// Window width from which the page splits into two columns.
+const WIDE_LAYOUT: f32 = 1000.;
 const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
 const NETWORK_SETTINGS: &str = "ms-settings:network-status";
 
@@ -355,7 +357,7 @@ impl AppView {
             })
     }
 
-    fn render_link(&self, link: &LinkSnapshot, last: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn render_link(&self, link: &LinkSnapshot, last: bool, all_bytes: u64, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let icon = match link.kind {
             LinkKind::WiFi => IconName::Wifi,
@@ -396,6 +398,20 @@ impl AppView {
                 kind => format!("{} · Not connected", kind.label()),
             },
         };
+
+        // What this link has carried since Combinet started: the proof that
+        // traffic really goes over it.
+        let link_bytes = link.total_down + link.total_up;
+        let usage = (link.connected && (link_bytes > 0 || link.connections > 0)).then(|| {
+            let share = if all_bytes > 0 { link_bytes as f64 * 100.0 / all_bytes as f64 } else { 0.0 };
+            format!(
+                "{} open {} · {} down · {} up · {share:.0}% of all traffic",
+                link.connections,
+                plural(link.connections, "connection", "connections"),
+                format_bytes(link.total_down as f64),
+                format_bytes(link.total_up as f64),
+            )
+        });
 
         // Connected links show their speed; an idle Wi-Fi adapter offers a way to connect.
         let trailing: AnyElement = if link.connected {
@@ -452,7 +468,10 @@ impl AppView {
                             .text_color(theme.muted_foreground)
                             .truncate()
                             .child(detail),
-                    ),
+                    )
+                    .when_some(usage, |col, usage| {
+                        col.child(div().text_xs().truncate().child(usage))
+                    }),
             )
             .child(trailing)
             .child(
@@ -495,12 +514,13 @@ impl AppView {
         }
 
         let last = self.snapshot.links.len().saturating_sub(1);
+        let all_bytes: u64 = self.snapshot.links.iter().map(|l| l.total_down + l.total_up).sum();
         let rows: Vec<AnyElement> = self
             .snapshot
             .links
             .iter()
             .enumerate()
-            .map(|(i, link)| self.render_link(link, i == last, cx).into_any_element())
+            .map(|(i, link)| self.render_link(link, i == last, all_bytes, cx).into_any_element())
             .collect();
 
         div()
@@ -514,7 +534,9 @@ impl AppView {
 }
 
 impl Render for AppView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Wide windows get two columns instead of a narrow strip.
+        let wide = window.viewport_size().width >= px(WIDE_LAYOUT);
         let theme = cx.theme();
         let snap = &self.snapshot;
         let connected = snap.links_connected();
@@ -524,14 +546,7 @@ impl Render for AppView {
             .any(|l| l.kind == LinkKind::WiFi && !l.connected);
         let error = (!snap.running).then(|| snap.error.clone()).flatten();
 
-        let page = v_flex()
-            .w_full()
-            .max_w(px(760.))
-            .mx_auto()
-            .p_5()
-            .gap_4()
-            .child(
-                h_flex()
+        let header = h_flex()
                     .gap_3()
                     .items_start()
                     .child(
@@ -576,8 +591,9 @@ impl Render for AppView {
                                     dialog.title("Settings").w(px(540.)).child(panel.clone())
                                 });
                             })
-                    }),
-            )
+                    });
+        let power_col = v_flex()
+            .gap_4()
             .child(self.render_power(cx))
             .when_some(error, |root, message| {
                 root.child(Alert::error("start-error", message).title("Combinet could not turn on"))
@@ -591,7 +607,9 @@ impl Render for AppView {
                         "Only one connection is online. Select Add connection to see how to add a phone, Wi-Fi, or Ethernet."
                     },
                 ))
-            })
+            });
+        let links_col = v_flex()
+            .gap_4()
             .child(
                 h_flex()
                     .flex_wrap()
@@ -646,7 +664,7 @@ impl Render for AppView {
             .child(
                 Checkbox::new("sticky")
                     .checked(snap.sticky_sites)
-                    .label("Keep each website on one connection")
+                    .label("Keep each website on one connection (turn off for faster downloads)")
                     .on_change(cx.listener(|this, on: &bool, _, cx| this.set_sticky(*on, cx))),
             )
             .child(
@@ -659,6 +677,25 @@ impl Render for AppView {
                         Mode::Bonded => "Packets from every app are spread over all links to your relay and joined back together there, so even one download uses every link. Only IPv4 is carried.",
                     }),
             );
+
+        let body = if wide {
+            h_flex()
+                .items_start()
+                .gap_6()
+                .child(power_col.flex_1().min_w_0())
+                .child(links_col.flex_1().min_w_0())
+        } else {
+            v_flex().gap_4().child(power_col).child(links_col)
+        };
+        let page = v_flex()
+            .w_full()
+            .max_w(px(if wide { 1360. } else { 760. }))
+            .mx_auto()
+            .p_5()
+            .when(wide, |page| page.p_8())
+            .gap_4()
+            .child(header)
+            .child(body);
 
         div()
             .id("page")

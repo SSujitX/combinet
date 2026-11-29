@@ -58,6 +58,10 @@ fn main() {
         std::process::exit(0);
     }
     let settings = Settings::load();
+    // Debug builds only: open a second, inert window beside a running Combinet
+    // to look at the UI. It never takes over the network.
+    let preview = cfg!(debug_assertions) && args.iter().any(|a| a == "--preview");
+    let preview_wide = preview && args.iter().any(|a| a == "--wide");
     log::info!(
         "starting {} elevated={} args={:?}",
         env!("CARGO_PKG_VERSION"),
@@ -67,7 +71,7 @@ fn main() {
 
     // "Always run as administrator": hand over to the elevated copy, through
     // the scheduled task (no prompt) or, before that exists, through UAC.
-    if settings.run_as_admin && !elevate::is_elevated() && !relaunched {
+    if settings.run_as_admin && !elevate::is_elevated() && !relaunched && !preview {
         if startup::run_admin_task() {
             log::info!("handed over to the admin task");
             std::process::exit(0);
@@ -82,13 +86,18 @@ fn main() {
     // One Combinet at a time. A copy restarted as administrator waits for
     // the old one to close.
     let wait = if relaunched { Duration::from_secs(15) } else { Duration::ZERO };
-    let Some(_instance) = instance::acquire(wait) else {
-        log::info!("already running; showing the open window");
-        instance::show_existing();
-        std::process::exit(0);
+    let _instance = if preview {
+        None
+    } else {
+        let Some(lock) = instance::acquire(wait) else {
+            log::info!("already running; showing the open window");
+            instance::show_existing();
+            std::process::exit(0);
+        };
+        Some(lock)
     };
 
-    if elevate::is_elevated() {
+    if elevate::is_elevated() && !preview {
         // Keep the scheduled tasks pointing at this exe, wherever it lives now.
         match startup::sync(&settings) {
             Ok(r) => log::info!("startup entries: {r:?}"),
@@ -96,7 +105,7 @@ fn main() {
         }
     }
 
-    let auto_turn_on = settings.auto_turn_on;
+    let auto_turn_on = settings.auto_turn_on && !preview;
     let start_minimized = from_startup && settings.start_minimized;
     let engine: Arc<Engine> = match Engine::start(settings) {
         Ok(engine) => engine,
@@ -122,7 +131,7 @@ fn main() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(620.), px(820.)),
+                    if preview_wide { size(px(1500.), px(820.)) } else { size(px(620.), px(820.)) },
                     cx,
                 ))),
                 window_min_size: Some(size(px(400.), px(480.))),

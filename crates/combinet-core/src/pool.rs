@@ -26,6 +26,8 @@ const FAILURES_TO_OFFLINE: u32 = 2;
 /// Lowest capacity assumed for a link, in bytes per second (about 2 Mbit/s).
 const MIN_WEIGHT: f64 = 250_000.0;
 const STICKY_TTL: Duration = Duration::from_secs(600);
+/// Bytes received between two health checks that prove a link works.
+const CARRYING_BYTES: u64 = 16 * 1024;
 
 pub(crate) struct LinkMeta {
     pub info: DiscoveredLink,
@@ -38,6 +40,8 @@ pub(crate) struct LinkMeta {
     pub peak_bps: f64,
     last_rx: u64,
     last_tx: u64,
+    /// Bytes received when the last health check ran.
+    probe_rx: u64,
 }
 
 pub(crate) struct Link {
@@ -63,6 +67,7 @@ impl Link {
                 peak_bps: 0.0,
                 last_rx: 0,
                 last_tx: 0,
+                probe_rx: 0,
             }),
             connections: AtomicUsize::new(0),
             rx: AtomicU64::new(0),
@@ -215,8 +220,19 @@ impl Pool {
                         break;
                     }
                 }
+                // A busy link can be too slow to answer the probe in time.
+                // Data arriving on it proves it still reaches the internet.
+                let rx = link.rx.load(Ordering::Relaxed);
+                let received = {
+                    let mut m = link.meta.lock().unwrap();
+                    let received = rx.saturating_sub(m.probe_rx);
+                    m.probe_rx = rx;
+                    received
+                };
                 if ok {
                     link.record_success(Some(started.elapsed()));
+                } else if received >= CARRYING_BYTES {
+                    link.record_success(None);
                 } else {
                     link.record_failure();
                 }
@@ -351,7 +367,10 @@ impl Pool {
                 let m = l.meta.lock().unwrap();
                 let weight = m.peak_bps.max(MIN_WEIGHT);
                 let conns = l.connections.load(Ordering::Relaxed) as f64;
-                let mut score = (conns + 1.0) / weight;
+                // A link that is busy right now takes fewer new connections,
+                // so a download on one link pushes other traffic to the rest.
+                let busy = ((m.down_bps + m.up_bps) / weight).min(1.0);
+                let mut score = (conns + 1.0) / weight * (1.0 + 2.0 * busy);
                 if m.health != LinkHealth::Online {
                     score += 1e6; // only as a last resort
                 }

@@ -390,6 +390,9 @@ impl AppView {
                     Some(signal) => format!("{} · signal {signal}% · {ip}", link.kind.label()),
                     None => format!("{} · {ip}", link.kind.label()),
                 };
+                if let Some(public) = &link.public_ip {
+                    d.push_str(&format!(" · internet IP {public}"));
+                }
                 if !link.description.is_empty() && link.description != link.name {
                     d.push_str(" · ");
                     d.push_str(&link.description);
@@ -467,7 +470,10 @@ impl AppView {
                                     .truncate()
                                     .child(link.ssid.clone().unwrap_or_else(|| link.name.clone())),
                             )
-                            .child(status),
+                            .child(status)
+                            .when_some(link.shared_with.clone(), |row, other| {
+                                row.child(Tag::warning().small().child(format!("Same source as {other}")))
+                            }),
                     )
                     .child(
                         div()

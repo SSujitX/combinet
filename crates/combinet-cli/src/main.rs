@@ -122,7 +122,7 @@ fn main() -> anyhow::Result<()> {
                 _ => l.name.clone(),
             };
             println!(
-                "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {:<4} total {} down / {} up",
+                "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {:<4} total {} down / {} up  internet IP {}{}",
                 name,
                 l.kind.label(),
                 l.ipv4.map(|ip| ip.to_string()).unwrap_or_else(|| "-".into()),
@@ -131,7 +131,9 @@ fn main() -> anyhow::Result<()> {
                 format_rate(l.up_bps),
                 l.connections,
                 combinet_core::format_bytes(l.total_down as f64),
-                combinet_core::format_bytes(l.total_up as f64)
+                combinet_core::format_bytes(l.total_up as f64),
+                l.public_ip.as_deref().unwrap_or("?"),
+                l.shared_with.as_ref().map(|n| format!("  (same source as {n})")).unwrap_or_default()
             );
         }
         if seconds.is_some_and(|s| started.elapsed().as_secs() >= s) {

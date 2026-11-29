@@ -42,6 +42,11 @@ pub struct LinkSnapshot {
     pub connections: usize,
     pub total_down: u64,
     pub total_up: u64,
+    /// The address the internet sees for this link.
+    pub public_ip: Option<String>,
+    /// Another link that reaches the internet from the same address, which
+    /// means both share one internet source.
+    pub shared_with: Option<String>,
 }
 
 impl LinkSnapshot {

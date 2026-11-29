@@ -87,7 +87,10 @@ impl Engine {
                     // Adapter scans call into Windows; keep them off the async workers.
                     let _ = tokio::task::spawn_blocking(move || p.refresh_adapters()).await;
                     let p = monitor_pool.clone();
-                    tokio::spawn(async move { p.check_health().await });
+                    tokio::spawn(async move {
+                        p.check_health().await;
+                        p.refresh_public_ips().await;
+                    });
                 }
                 tokio::time::sleep(RATE_EVERY).await;
                 monitor_pool.update_rates(last_rate.elapsed());

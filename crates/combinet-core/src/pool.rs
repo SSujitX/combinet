@@ -28,6 +28,8 @@ const MIN_WEIGHT: f64 = 250_000.0;
 /// Connect times up to this count as a fully healthy link.
 const GOOD_LATENCY_MS: f64 = 250.0;
 const STICKY_TTL: Duration = Duration::from_secs(600);
+const PUBLIC_IP_EVERY: Duration = Duration::from_secs(120);
+const PUBLIC_IP_TIMEOUT: Duration = Duration::from_secs(8);
 /// Bytes received between two health checks that prove a link works.
 const CARRYING_BYTES: u64 = 16 * 1024;
 
@@ -46,6 +48,9 @@ pub(crate) struct LinkMeta {
     last_tx: u64,
     /// Bytes received when the last health check ran.
     probe_rx: u64,
+    /// The address the internet sees for this link, and when it was read.
+    public_ip: Option<String>,
+    public_ip_at: Option<Instant>,
 }
 
 pub(crate) struct Link {
@@ -73,6 +78,8 @@ impl Link {
                 last_rx: 0,
                 last_tx: 0,
                 probe_rx: 0,
+                public_ip: None,
+                public_ip_at: None,
             }),
             connections: AtomicUsize::new(0),
             rx: AtomicU64::new(0),
@@ -110,6 +117,30 @@ impl Link {
             m.health = LinkHealth::Offline;
             m.latency_ms = None;
         }
+    }
+}
+
+/// The public address of one link, read from Cloudflare's trace page over
+/// that link only.
+async fn public_ip_via(route: (u32, std::net::Ipv4Addr)) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let (mut conn, mut body, _, _) =
+        crate::speedtest::open_get_with_head("https://www.cloudflare.com/cdn-cgi/trace", Some(route)).await.ok()?;
+    let mut buf = [0u8; 2048];
+    loop {
+        let text = String::from_utf8_lossy(&body);
+        if let Some(line) = text.lines().find(|l| l.starts_with("ip=") && text.contains(&format!("{l}\n"))) {
+            let ip = line.trim_start_matches("ip=").trim();
+            return ip.parse::<std::net::IpAddr>().is_ok().then(|| ip.to_string());
+        }
+        if body.len() > 8192 {
+            return None;
+        }
+        let n = conn.read(&mut buf).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&buf[..n]);
     }
 }
 
@@ -186,6 +217,8 @@ impl Pool {
                         m.health = LinkHealth::Checking;
                         m.latency_ms = None;
                         m.failures = 0;
+                        m.public_ip = None;
+                        m.public_ip_at = None;
                     }
                     m.info = info.clone();
                     m.present = true;
@@ -253,6 +286,38 @@ impl Pool {
         }
     }
 
+    /// Ask the internet which address it sees for each online link. Two
+    /// links with the same answer share one internet source.
+    pub async fn refresh_public_ips(&self) {
+        let due: Vec<Arc<Link>> = self
+            .links
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|l| {
+                let m = l.meta.lock().unwrap();
+                m.health == LinkHealth::Online
+                    && m.public_ip_at.is_none_or(|at| at.elapsed() >= PUBLIC_IP_EVERY)
+            })
+            .cloned()
+            .collect();
+        let mut tasks = Vec::new();
+        for link in due {
+            tasks.push(tokio::spawn(async move {
+                let Some(route) = link.target() else { return };
+                let ip = tokio::time::timeout(PUBLIC_IP_TIMEOUT, public_ip_via(route)).await.ok().flatten();
+                let mut m = link.meta.lock().unwrap();
+                m.public_ip_at = Some(Instant::now());
+                if ip.is_some() {
+                    m.public_ip = ip;
+                }
+            }));
+        }
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
     /// Update per-link speeds. Call once per `elapsed`.
     pub fn update_rates(&self, elapsed: Duration) {
         let secs = elapsed.as_secs_f64().max(0.001);
@@ -271,6 +336,20 @@ impl Pool {
     }
 
     pub fn snapshot(&self) -> Vec<LinkSnapshot> {
+        let mut links = self.snapshot_links();
+        // Mark links that reach the internet from the same address.
+        for i in 0..links.len() {
+            let Some(ip) = links[i].public_ip.clone() else { continue };
+            links[i].shared_with = links
+                .iter()
+                .enumerate()
+                .find(|(j, other)| *j != i && other.connected && other.public_ip.as_deref() == Some(ip.as_str()))
+                .map(|(_, other)| other.ssid.clone().unwrap_or_else(|| other.name.clone()));
+        }
+        links
+    }
+
+    fn snapshot_links(&self) -> Vec<LinkSnapshot> {
         self.links
             .read()
             .unwrap()
@@ -296,6 +375,8 @@ impl Pool {
                     connections: l.connections.load(Ordering::Relaxed),
                     total_down: l.rx.load(Ordering::Relaxed),
                     total_up: l.tx.load(Ordering::Relaxed),
+                    public_ip: if m.present && m.info.connected { m.public_ip.clone() } else { None },
+                    shared_with: None,
                 }
             })
             .collect()

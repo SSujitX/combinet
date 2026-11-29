@@ -11,7 +11,7 @@ use combinet_core::{Engine, LinkHealth, SERVERS, Settings, TestSize, format_mbps
 fn main() -> anyhow::Result<()> {
     let mut settings = Settings::load();
     settings.system_proxy = false;
-    // The command line always runs the proxy; the other modes need the app.
+    // The proxy unless --mode says otherwise; a mode saved by the app is ignored.
     settings.mode = combinet_core::Mode::Proxy;
     let mut seconds: Option<u64> = None;
     let mut speedtest: Option<usize> = None;
@@ -21,6 +21,13 @@ fn main() -> anyhow::Result<()> {
         match arg.as_str() {
             "--port" => settings.port = args.next().unwrap_or_default().parse()?,
             "--system-proxy" => settings.system_proxy = true,
+            "--mode" => {
+                settings.mode = match args.next().unwrap_or_default().as_str() {
+                    "proxy" => combinet_core::Mode::Proxy,
+                    "every-app" => combinet_core::Mode::EveryApp,
+                    other => anyhow::bail!("--mode must be proxy or every-app, not {other}"),
+                }
+            }
             "--seconds" => seconds = Some(args.next().unwrap_or_default().parse()?),
             "--speedtest" => speedtest = Some(args.next().unwrap_or_default().parse()?),
             "--size" => {
@@ -38,7 +45,7 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "-h" | "--help" => {
-                println!("combinet-cli [--port N] [--system-proxy] [--seconds N]");
+                println!("combinet-cli [--mode proxy|every-app] [--port N] [--system-proxy] [--seconds N]");
                 println!("combinet-cli --servers | --speedtest N [--size 10|100|1000]");
                 return Ok(());
             }
@@ -86,7 +93,10 @@ fn main() -> anyhow::Result<()> {
     }
     engine.turn_on()?;
     let snap = engine.snapshot();
-    println!("Combinet proxy on 127.0.0.1:{} (HTTP + SOCKS5)", snap.port);
+    match snap.mode {
+        combinet_core::Mode::Proxy => println!("Combinet proxy on 127.0.0.1:{} (HTTP + SOCKS5)", snap.port),
+        mode => println!("Combinet is on in {} mode", mode.label()),
+    }
 
     let started = Instant::now();
     loop {
@@ -112,14 +122,16 @@ fn main() -> anyhow::Result<()> {
                 _ => l.name.clone(),
             };
             println!(
-                "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {}",
+                "   {:<28} {:<12} {:<15} {:<14} down {:>10} up {:>10} conns {:<4} total {} down / {} up",
                 name,
                 l.kind.label(),
                 l.ipv4.map(|ip| ip.to_string()).unwrap_or_else(|| "-".into()),
                 health,
                 format_rate(l.down_bps),
                 format_rate(l.up_bps),
-                l.connections
+                l.connections,
+                combinet_core::format_bytes(l.total_down as f64),
+                combinet_core::format_bytes(l.total_up as f64)
             );
         }
         if seconds.is_some_and(|s| started.elapsed().as_secs() >= s) {
@@ -127,5 +139,8 @@ fn main() -> anyhow::Result<()> {
         }
     }
     engine.turn_off()?;
-    Ok(())
+    println!("Combinet is off");
+    // Exit now: waiting for the network runtime to wind down can hang after
+    // the virtual adapter has been removed.
+    std::process::exit(0);
 }

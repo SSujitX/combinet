@@ -11,6 +11,8 @@ use combinet_core::{Engine, LinkHealth, SERVERS, Settings, TestSize, format_mbps
 fn main() -> anyhow::Result<()> {
     let mut settings = Settings::load();
     settings.system_proxy = false;
+    // The command line always runs the proxy; the other modes need the app.
+    settings.mode = combinet_core::Mode::Proxy;
     let mut seconds: Option<u64> = None;
     let mut speedtest: Option<usize> = None;
     let mut size = TestSize::Mb100;

@@ -25,6 +25,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 const FAILURES_TO_OFFLINE: u32 = 2;
 /// Lowest capacity assumed for a link, in bytes per second (about 2 Mbit/s).
 const MIN_WEIGHT: f64 = 250_000.0;
+/// Connect times up to this count as a fully healthy link.
+const GOOD_LATENCY_MS: f64 = 250.0;
 const STICKY_TTL: Duration = Duration::from_secs(600);
 /// Bytes received between two health checks that prove a link works.
 const CARRYING_BYTES: u64 = 16 * 1024;
@@ -34,6 +36,8 @@ pub(crate) struct LinkMeta {
     pub present: bool,
     pub health: LinkHealth,
     pub latency_ms: Option<u32>,
+    /// Smoothed connect time, used to rank links.
+    latency_avg: Option<f64>,
     pub failures: u32,
     pub down_bps: f64,
     pub up_bps: f64,
@@ -61,6 +65,7 @@ impl Link {
                 info,
                 present: true,
                 latency_ms: None,
+                latency_avg: None,
                 failures: 0,
                 down_bps: 0.0,
                 up_bps: 0.0,
@@ -86,7 +91,12 @@ impl Link {
         m.failures = 0;
         m.health = LinkHealth::Online;
         if let Some(l) = latency {
-            m.latency_ms = Some(l.as_millis().min(u32::MAX as u128) as u32);
+            let ms = l.as_millis().min(u32::MAX as u128) as u32;
+            m.latency_ms = Some(ms);
+            m.latency_avg = Some(match m.latency_avg {
+                Some(avg) => avg * 0.7 + ms as f64 * 0.3,
+                None => ms as f64,
+            });
         }
     }
 
@@ -365,7 +375,10 @@ impl Pool {
             .enumerate()
             .map(|(i, l)| {
                 let m = l.meta.lock().unwrap();
-                let weight = m.peak_bps.max(MIN_WEIGHT);
+                // A link that answers slowly is a poor link: give it a
+                // smaller share so connections do not stall on it.
+                let quality = m.latency_avg.map_or(1.0, |avg| (GOOD_LATENCY_MS / avg).clamp(0.1, 1.0));
+                let weight = m.peak_bps.max(MIN_WEIGHT) * quality;
                 let conns = l.connections.load(Ordering::Relaxed) as f64;
                 // A link that is busy right now takes fewer new connections,
                 // so a download on one link pushes other traffic to the rest.

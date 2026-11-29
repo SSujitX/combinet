@@ -111,6 +111,8 @@ fn main() {
     }
 
     let auto_turn_on = settings.auto_turn_on && !preview;
+    // Open at the size the window was left at, never larger than a sensible default allows.
+    let saved_size = settings.window_size.filter(|(w, h)| *w >= 400. && *h >= 480.);
     let start_minimized = from_startup && settings.start_minimized;
     let engine: Arc<Engine> = match Engine::start(settings) {
         Ok(engine) => engine,
@@ -138,7 +140,10 @@ fn main() {
                     None,
                     match preview_size {
                         Some((w, h)) => size(px(w), px(h)),
-                        None => size(px(620.), px(820.)),
+                        None => match saved_size {
+                            Some((w, h)) => size(px(w), px(h)),
+                            None => size(px(620.), px(820.)),
+                        },
                     },
                     cx,
                 ))),
@@ -157,6 +162,9 @@ fn main() {
             gpui_kit::open_window(options, cx, move |window, cx| {
                 // The close button hides to the tray unless that is turned off.
                 window.on_window_should_close(cx, move |_, _| {
+                    if !preview {
+                        close_engine.save_settings();
+                    }
                     if close_engine.settings().close_to_tray {
                         instance::hide_window();
                         false
@@ -164,7 +172,7 @@ fn main() {
                         true
                     }
                 });
-                cx.new(|cx| AppView::new(view_engine, window, cx))
+                cx.new(|cx| AppView::new(view_engine, !preview, window, cx))
             })
             .expect("failed to open the Combinet window");
 
@@ -203,6 +211,9 @@ fn main() {
                                 }
                             }
                             tray::TrayAction::Quit => {
+                                if !preview {
+                                    tray_engine.save_settings();
+                                }
                                 let _ = tray_engine.turn_off();
                                 let _ = cx.update(|cx| cx.quit());
                                 return;

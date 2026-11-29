@@ -42,7 +42,16 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub fn new(engine: Arc<Engine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(engine: Arc<Engine>, remember_size: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if remember_size {
+            // Reopen at the size the window was left at.
+            cx.observe_window_bounds(window, |this, window, _| {
+                if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+                    this.engine.note_window_size(bounds.size.width.into(), bounds.size.height.into());
+                }
+            })
+            .detach();
+        }
         let snapshot = engine.snapshot();
         let speed_panel = cx.new(|cx| SpeedTestPanel::new(engine.clone(), window, cx));
         let settings_panel = cx.new(|cx| SettingsPanel::new(engine.clone(), window, cx));
@@ -417,52 +426,92 @@ impl AppView {
             )
         });
 
-        // Connected links show their speed; an idle Wi-Fi adapter offers a way to connect.
-        let trailing: AnyElement = if link.connected {
-            v_flex()
-                .w(rems(6.))
-                .items_end()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("↓ {}", format_rate(link.down_bps)))
-                .child(format!("↑ {}", format_rate(link.up_bps)))
-                .into_any_element()
-        } else if link.kind == LinkKind::WiFi {
-            Button::new(SharedString::from(format!("connect-{}", link.id)))
+        // Stacked so nothing overlaps at any width: name and status on top,
+        // details under them, live speed and the priority button last.
+        let muted = theme.muted_foreground;
+        let indent = rems(1.75);
+        let id = link.id.clone();
+        let bottom: Option<AnyElement> = if link.connected {
+            let id = link.id.clone();
+            let button = Button::new(SharedString::from(format!("priority-{}", link.id)))
                 .small()
-                .outline()
-                .label("Connect…")
-                .tooltip("Open Windows Wi-Fi settings")
-                .on_click(|_, _, cx| cx.open_url(WIFI_SETTINGS))
-                .into_any_element()
+                .label(format!("Priority: {}", link.priority.label()))
+                .tooltip(match link.priority {
+                    Priority::Main => "Main: carries most of the traffic. Click for Backup.",
+                    Priority::Normal => "Normal: shares traffic by speed. Click for Main.",
+                    Priority::Backup => "Backup: used only when the others fail, to save its data. Click for Normal.",
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.cycle_priority(&id, cx)));
+            let button = match link.priority {
+                Priority::Main => button.primary(),
+                Priority::Normal => button.outline(),
+                Priority::Backup => button.ghost(),
+            };
+            Some(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
+                    .items_center()
+                    .pl(indent)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(rems(9.))
+                            .gap_3()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("↓ {}", format_rate(link.down_bps)))
+                            .child(format!("↑ {}", format_rate(link.up_bps))),
+                    )
+                    .child(button)
+                    .into_any_element(),
+            )
+        } else if link.kind == LinkKind::WiFi {
+            Some(
+                h_flex()
+                    .pl(indent)
+                    .child(
+                        Button::new(SharedString::from(format!("connect-{}", link.id)))
+                            .small()
+                            .outline()
+                            .label("Connect…")
+                            .tooltip("Open Windows Wi-Fi settings")
+                            .on_click(|_, _, cx| cx.open_url(WIFI_SETTINGS)),
+                    )
+                    .into_any_element(),
+            )
         } else {
-            div().w(rems(6.)).into_any_element()
+            None
         };
 
-        let id = link.id.clone();
-        h_flex()
+        v_flex()
             .id(SharedString::from(format!("link-{}", link.id)))
-            .gap_3()
+            .gap_1p5()
             .px_4()
             .py_3()
-            .items_center()
             .when(card, |row| {
-                row.flex_1().min_w(rems(26.)).rounded_lg().border_1().border_color(theme.border)
+                row.flex_1().min_w(rems(22.)).rounded_lg().border_1().border_color(theme.border)
             })
             .when(!card && !last, |row| row.border_b_1().border_color(theme.border))
             .when(!link.enabled, |row| row.opacity(0.55))
-            .child(Icon::new(icon).text_color(theme.muted_foreground))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_0p5()
+                h_flex()
+                    .gap_3()
+                    .items_start()
+                    .child(div().pt_0p5().child(Icon::new(icon).text_color(muted)))
                     .child(
+                        // The status tags drop to the next line when the name needs the room.
                         h_flex()
-                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap_x_2()
+                            .gap_y_1()
                             .items_center()
                             .child(
                                 div()
+                                    .max_w_full()
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(link.ssid.clone().unwrap_or_else(|| link.name.clone())),
@@ -473,48 +522,23 @@ impl AppView {
                             }),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(detail),
-                    )
-                    .when_some(usage, |col, usage| {
-                        col.child(div().text_xs().truncate().child(usage))
-                    }),
+                        Switch::new(SharedString::from(format!("use-{}", link.id)))
+                            .small()
+                            .checked(link.enabled)
+                            .accessibility_label(format!("Use {}", link.name))
+                            .tooltip(if link.enabled {
+                                "Stop using this connection"
+                            } else {
+                                "Use this connection"
+                            })
+                            .on_change(cx.listener(move |this, on: &bool, _, cx| {
+                                this.set_link_enabled(&id, *on, cx);
+                            })),
+                    ),
             )
-            .child(trailing)
-            .when(link.connected, |row| {
-                let id = link.id.clone();
-                let button = Button::new(SharedString::from(format!("priority-{}", link.id)))
-                    .small()
-                    .label(link.priority.label())
-                    .tooltip(match link.priority {
-                        Priority::Main => "Main: carries most of the traffic. Click for Backup.",
-                        Priority::Normal => "Normal: shares traffic by speed. Click for Main.",
-                        Priority::Backup => "Backup: used only when the others fail, to save its data. Click for Normal.",
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.cycle_priority(&id, cx)));
-                row.child(match link.priority {
-                    Priority::Main => button.primary(),
-                    Priority::Normal => button.outline(),
-                    Priority::Backup => button.ghost(),
-                })
-            })
-            .child(
-                Switch::new(SharedString::from(format!("use-{}", link.id)))
-                    .small()
-                    .checked(link.enabled)
-                    .accessibility_label(format!("Use {}", link.name))
-                    .tooltip(if link.enabled {
-                        "Stop using this connection"
-                    } else {
-                        "Use this connection"
-                    })
-                    .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                        this.set_link_enabled(&id, *on, cx);
-                    })),
-            )
+            .child(div().pl(indent).text_xs().text_color(muted).child(detail))
+            .when_some(usage, |col, usage| col.child(div().pl(indent).text_xs().child(usage)))
+            .when_some(bottom, |col, bottom| col.child(bottom))
     }
 
     fn render_links(&self, cards: bool, cx: &Context<Self>) -> AnyElement {

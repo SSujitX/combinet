@@ -100,6 +100,8 @@ pub struct Settings {
     pub auto_turn_on: bool,
     /// Closing the window keeps Combinet running in the system tray.
     pub close_to_tray: bool,
+    /// Window width and height when it was last used.
+    pub window_size: Option<(f32, f32)>,
 }
 
 impl Default for Settings {
@@ -118,6 +120,7 @@ impl Default for Settings {
             run_as_admin: false,
             auto_turn_on: false,
             close_to_tray: true,
+            window_size: None,
         }
     }
 }

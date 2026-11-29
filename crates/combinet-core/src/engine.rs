@@ -332,6 +332,15 @@ impl Engine {
         s.save();
     }
 
+    /// Remember the window size; written to disk by `save_settings`.
+    pub fn note_window_size(&self, width: f32, height: f32) {
+        self.settings.lock().unwrap().window_size = Some((width.round(), height.round()));
+    }
+
+    pub fn save_settings(&self) {
+        self.settings.lock().unwrap().save();
+    }
+
     /// Main carries most traffic; Backup is used only when nothing else works.
     pub fn set_link_priority(&self, id: &str, priority: crate::settings::Priority) {
         let priorities = self.pool.set_link_priority(id, priority);
